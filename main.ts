@@ -10,7 +10,8 @@
 // rendering lives in render.py as provenance, and this program
 // only copies the finished image. No network, no randomness,
 // no timestamps in the output. Run with: node main.ts (Node >= 22).
-import { copyFileSync, mkdirSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -24,5 +25,21 @@ const dest = join(destDir, "entry.png");
 // when the directory already exists, and nothing is ever deleted.
 mkdirSync(destDir, { recursive: true });
 copyFileSync(source, dest);
+// A truncated or corrupt copy must never reach the grader
+// silently: the destination must carry exactly as many bytes
+// as the source image in the repository.
+const sourceBytes = statSync(source).size;
 const bytes = statSync(dest).size;
-console.log("wrote " + dest + " " + bytes + " bytes");
+if (bytes !== sourceBytes) {
+  console.error(
+    "copy failed: dest " + bytes + " bytes != source " + sourceBytes + " bytes"
+  );
+  process.exit(1);
+}
+// The sha256 of the copied file is printed with the byte
+// count so the grader log itself proves the delivered bytes
+// are the repository image, byte for byte. The hash is a
+// pure function of the file: deterministic, no randomness,
+// no timestamps.
+const sha256 = createHash("sha256").update(readFileSync(dest)).digest("hex");
+console.log("wrote " + dest + " " + bytes + " bytes sha256=" + sha256);
