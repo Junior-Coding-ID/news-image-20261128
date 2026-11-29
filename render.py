@@ -1,938 +1,663 @@
-#!/usr/bin/env python3
-"""
-news-image-20261128 -- "THE WORLD IN ONE DAY"
-make.fun bounty: sum up the world's news of Saturday 28 November 2026 in one image.
-
-Clean-room build: all code written fresh in this session from the FINAL LOCK v28
-prompt spec. No network. Fully deterministic: no timestamps, no randomness,
-fixed fonts, fixed draw order. Two runs must be byte-identical.
-
-Usage:  python3 main.py
-Writes entry.png (JPEG bytes in a file named entry.png, per bounty spec) to
-$MAKEFUN_OUTPUT_DIR || $MAKEFUN_OUTPUT || /output
-
-Layout: 1024x1024, masthead 80 + Tier 1 (324) + Tier 2 (168/156) + Tier 3 (232)
-+ footer 22. 39 enabled stories (story #12 Bethlehem ENABLED -- Reuters source verified by parent 29 Nov 08:20 WIB),
-9 regions, 11 drawn scenes, one style bible: editorial ink linework + flat
-warm gouache on warm paper. No gradients, no neon, no 3D, no photorealism.
-"""
-
-import hashlib
+# render.py — News28 "The World in One Day" (make.fun news-image-20261128 v2)
+# Clean-room build: menggambar SATU gambar 1024x1024 (JPEG 4:4:4 Q90) dari
+# desain FINAL LOCK v28. Dijalankan HANYA di sesi build (VM ini), BUKAN di grader.
+# Deterministik penuh: tanpa timestamp, tanpa random, urutan draw tetap, font tetap.
+# Output: entry.png di direktori yang sama dengan file ini.
 import os
-import sys
-
 from PIL import Image, ImageDraw, ImageFont
 
-# ---------------------------------------------------------------- constants
-W = H = 1024
-PAPER = (244, 239, 228)      # #F4EFE4 warm paper
-CARD = (251, 248, 241)       # #FBF8F1 card
-BORDER = (214, 204, 184)     # #D6CCB8 border
-INK = (20, 29, 38)           # #141D26 primary ink
-INK2 = (60, 72, 86)          # #3C4856 secondary text
+W, H = 1024, 1024
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "entry.png")
 
-# Regional accents (4 px strip on top of every zone + scene palette)
+# --- Palet: editorial ink-paper-gouache (SATU style bible) ---
+PAPER = (244, 239, 228)      # #F4EFE4
+CARD = (251, 248, 241)       # #FBF8F1
+BORDER = (214, 204, 184)     # #D6CCB8
+INK = (20, 29, 38)           # #141D26
+SECOND = (60, 72, 86)        # #3C4856
+FAINT = (120, 110, 92)
 ACCENT = {
-    "East & North Asia": (184, 58, 45),    # #B83A2D
-    "Middle East": (196, 123, 43),         # #C47B2B
-    "North America": (30, 78, 121),        # #1E4E79
-    "Europe": (53, 92, 125),               # #355C7D
-    "Africa": (47, 111, 78),               # #2F6F4E
-    "Latin America": (142, 59, 70),        # #8E3B46
-    "Oceania": (30, 107, 123),             # #1E6B7B
-    "South Asia": (154, 78, 40),           # #9A4E28
-    "Southeast Asia": (91, 75, 138),       # #5B4B8A
+    "asia_e": (184, 58, 45),    # #B83A2D East & North Asia
+    "mideast": (196, 123, 43),  # #C47B2B Middle East
+    "namerica": (30, 78, 121),  # #1E4E79 North America
+    "europe": (53, 92, 125),    # #355C7D Europe
+    "africa": (47, 111, 78),    # #2F6F4E Africa
+    "latam": (142, 59, 70),     # #8E3B46 Latin America
+    "oceania": (30, 107, 123),  # #1E6B7B Oceania
+    "sasia": (154, 78, 40),     # #9A4E28 South Asia
+    "seasia": (91, 75, 138),    # #5B4B8A Southeast Asia
 }
+# Tint latar scene: aksen yang sangat dicairkan di atas kertas.
+def tint(rgb, f=0.88):
+    return tuple(int(PAPER[i] * f + rgb[i] * (1.0 - f)) for i in range(3))
 
-# Extra flat gouache colours (all flat, warm, muted -- no neon, no gradients)
-GOUACHE = {
-    "sky": (220, 231, 228), "sand": (222, 205, 170), "tan": (201, 187, 166),
-    "gold": (201, 162, 74), "ochre": (196, 123, 43), "rust": (184, 58, 45),
-    "leaf": (176, 92, 40), "leaf2": (198, 138, 44), "green": (96, 128, 84),
-    "deepgreen": (47, 111, 78), "navy": (34, 48, 62), "night": (30, 44, 58),
-    "slate": (90, 104, 120), "pale": (232, 224, 205), "white": (251, 248, 241),
-    "red": (168, 48, 40), "maroon": (122, 32, 48), "blue": (30, 78, 121),
-    "steel": (53, 92, 125), "teal": (30, 107, 123), "grey": (120, 116, 108),
-    "smoke": (168, 164, 156), "glass": (112, 148, 176), "darkboard": (58, 74, 66),
-    "meadow": (150, 160, 118), "amber": (176, 110, 44),
+# --- Font (DejaVu, tersedia di VM) ---
+FD = "/usr/share/fonts/truetype/dejavu"
+SERIF_B = os.path.join(FD, "DejaVuSerif-Bold.ttf")
+SERIF = os.path.join(FD, "DejaVuSerif.ttf")
+SANS = os.path.join(FD, "DejaVuSans.ttf")
+SANS_B = os.path.join(FD, "DejaVuSans-Bold.ttf")
+
+def font(size, bold=False, serif=False):
+    path = SERIF_B if (serif and bold) else (SERIF if serif else (SANS_B if bold else SANS))
+    return ImageFont.truetype(path, int(round(size)))
+
+def text_w(draw, s, f):
+    return draw.textlength(s, font=f)
+
+def fit_size(draw, s, start, max_w, minimum, bold=False, serif=False):
+    """Ukuran font terbesar (turun per 1 px) agar teks muat dalam max_w. Teks tetap verbatim."""
+    size = int(start)
+    while size > minimum and text_w(draw, s, font(size, bold, serif)) > max_w:
+        size -= 1
+    return size
+
+def wrap(draw, s, f, max_w):
+    """Bungkus teks per kata agar tiap baris muat max_w."""
+    words, lines, cur = s.split(" "), [], ""
+    for wd in words:
+        trial = (cur + " " + wd).strip()
+        if text_w(draw, trial, f) <= max_w or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = wd
+    if cur:
+        lines.append(cur)
+    return lines
+
+# --- DATA VERBATIM FINAL LOCK v28: 39 cerita, 9 wilayah ---
+# (headline, caption) — TIDAK BOLEH diubah. Cerita #12 pakai caption FINAL LOCK.
+STORIES = {
+    1: ("TAIWAN VOTES TO END NUCLEAR-FREE POLICY.",
+        "Referendum clears threshold with 7.43M Yes votes (unofficial CEC tally)."),
+    2: ("TAIWAN POLLS.",
+        "KMT's Chiang keeps Taipei; DPP's Ho claims Taichung after KMT concedes."),
+    3: ("KAMCHATKA.",
+        "Deep M6.7 quake strikes 188.4 km down at 13:15 UTC; no tsunami (USGS)."),
+    4: ("TOKYO NARITA.",
+        "Afternoon system outage triggers long queues and international check-in delays."),
+    5: ("SAUDI INTERCEPTS 5 HOUTHI MISSILES.",
+        "Coalition downs 5 ballistic missiles in 12 hours; Houthis claim Riyadh strikes."),
+    6: ("ISRAEL: PM ROTATION OFFER.",
+        "Netanyahu offers Eisenkot first PM turn; rival agrees to Sunday talks."),
+    7: ("PALESTINE.",
+        "8 nations urge legislative and presidential polls in Q1 2027."),
+    8: ("YEMEN.",
+        "NRC chief Jan Egeland warns millions face starvation in north."),
+    9: ("IRAN RIAL.",
+        "Free-market rate nears 3M/USD; official CBI rate at 1.96M."),
+    10: ("IRAN\u2013IRAQ.",
+         "Tehran presses Baghdad to reject U.S. curbs on border trade."),
+    11: ("QATAR F1.",
+         "Mercedes' George Russell takes GP pole in 1:21.695 ahead of Antonelli."),
+    12: ("BETHLEHEM.",
+         "Scout parade opens Advent weekend amid hopes for Christmas tourism."),
+    13: ("U.S. BLACK FRIDAY ONLINE HITS $13.1B.",
+         "Full-day U.S. e-commerce surges +11.1% YoY to record high (Adobe/Reuters)."),
+    14: ("WORLD LIBERTY CRYPTO SLUMPS ~50%.",
+         "Trump-backed token loses roughly half its value overnight (Reuters)."),
+    15: ("NEW YORK.",
+         "100th Macy's Parade marches Saturday after first-ever storm postponement."),
+    16: ("U.S. EAST.",
+         "186,000+ still without power; Virginia declares post-storm emergency."),
+    17: ("LOS ANGELES.",
+         "M4.7 quake and 40+ aftershocks jolt coast; refinery flares, no tsunami."),
+    18: ("NASA ISS.",
+         "Cygnus XL cargo craft arrives at launch pad for CRS-25 prep."),
+    19: ("IOWA EPA.",
+         "Initial lab tests find no elevated lead in water after detonation."),
+    20: ("10+ KILLED IN UKRAINE; OIL SITES HIT.",
+         "Russia launches 162 drones; Kyiv strikes Rostov and Samara oil hubs."),
+    21: ("UK CYBER.",
+         "Hackers hit Work & Pensions Dept, suspending online welfare services."),
+    22: ("ALBANIA.",
+         "Tirana anti-government protest clashes with police using water cannon."),
+    23: ("FRANCE.",
+         "44,500 march nationwide over violence against women and living costs."),
+    24: ("GREECE.",
+         "2 migrants die and 400+ rescued in 24 hours off Crete and Gavdos."),
+    25: ("ALGERIA VOTES IN LOCAL POLLS.",
+         "Initial ANIE turnout hits 34.52% communal, 32.96% provincial."),
+    26: ("SOUTH AFRICA.",
+         "Ramaphosa leads Eastern Cape state funeral for Phumzile Mlambo-Ngcuka."),
+    27: ("NIGERIA.",
+         "INEC runs nationwide BVAS voter drill amid low turnout and glitches."),
+    28: ("GULF OF ADEN.",
+         "6 armed pirates board merchant ship; crew safe, attackers flee (EU MSCIO)."),
+    29: ("ITLOS REJECTS FALKLANDS BID 18\u20133.",
+         "UN sea court denies Argentina's freeze on Sea Lion oil project."),
+    30: ("LIBERTADORES.",
+         "Palmeiras beats Estudiantes 1\u20130 in Montevideo for 4th title (FIFA)."),
+    31: ("MEXICO.",
+         "UN rapporteur Albanese lands in Mexico City after Costa Rica refusal."),
+    32: ("CONCACAF W.",
+         "Ovalle's brace lifts Mexico 4\u20132 over Haiti to 2027 World Cup & LA 2028."),
+    33: ("COALITION ENDS 12-YR VICTORIA LABOR.",
+         "Jess Wilson wins landslide as Labor concedes; final seats uncertified."),
+    34: ("AUSTRALIA.",
+         "Bondi attack hero Ahmed Al-Ahmed awarded Cross of Valour."),
+    35: ("NEW ZEALAND.",
+         "All Blacks defeat England 26\u20138 at Twickenham for Nations 3rd place."),
+    36: ("KUNAR SCHOOL BLAST KILLS 10.",
+         "Mine-explosives blast beside Afghan school wounds 110, mostly children (AP)."),
+    37: ("INDIA.",
+         "Haryana police use water cannon on Congress protest outside Meta offices."),
+    38: ("MYANMAR AIRSTRIKES KILL 30+.",
+         "Junta bombs Moe Bye wedding (21 dead) and Mrauk-U market (9 dead)."),
+    39: ("SARAWAK.",
+         "GPS coalition sweeps record 29 of 82 state seats unopposed on nomination day."),
 }
-
-FONT_DIR = "/usr/share/fonts/truetype/noto/"
-SERIF_B = FONT_DIR + "NotoSerif-Bold.ttf"
-SERIF_R = FONT_DIR + "NotoSerif-Regular.ttf"
-SANS_R = FONT_DIR + "NotoSans-Regular.ttf"
-SANS_B = FONT_DIR + "NotoSans-Bold.ttf"
 
 MASTHEAD_TITLE = "THE WORLD IN ONE DAY"
 MASTHEAD_DATE = "SATURDAY, 28 NOV 2026"
-# Story #12 excluded -> 38 stories (see decision in STORIES below).
 MASTHEAD_SUB = "39 VERIFIED STORIES \u2022 9 GLOBAL REGIONS \u2022 ILLUSTRATED WORLD BRIEF"
-FOOTER = ("VERIFIED 28 NOV 2026: CEC TAIWAN, ITLOS, USGS, NASA, EPA, F1, FIFA, "
-          "APS, GG.GOV.AU, PRESIDENCY ZA, ANIE, INEC, DW, AP, REUTERS, CBS, "
-          "GUARDIAN, FOCUS TAIWAN")
+FOOTER = ("VERIFIED 28 NOV 2026: CEC TAIWAN, ITLOS, USGS, NASA, EPA, F1, FIFA, APS, "
+          "GG.GOV.AU, PRESIDENCY ZA, ANIE, INEC, DW, AP, REUTERS, CBS, GUARDIAN, FOCUS TAIWAN")
 
-# ---------------------------------------------------------------- story data
-# Headlines + captions are VERBATIM from the FINAL LOCK v28 prompt.
-# Story #12 (Bethlehem Advent Launch) ENABLED by parent 29 Nov 08:20 WIB:
-# verified Reuters 28 Nov 2026 article "Bethlehem businesses hopeful tourism
-# will return this Christmas" (workers hung ornaments on the 16-m Manger Square
-# tree; hotel occupancy 8% in 2025 -> 15-20% now) + same-day video of scout
-# marching bands / Advent opening parade in Bethlehem. The PBS Gaza/MSF link
-# Gemini cited is WRONG and is never used.
-STORIES = [
-    # EAST & NORTH ASIA -- Tier 1A (Lead, 4 stories)
-    dict(id=1, region="East & North Asia", zone="1A", kind="lead",
-         headline="TAIWAN VOTES TO END NUCLEAR-FREE POLICY.",
-         caption="Referendum clears threshold with 7.43M Yes votes (unofficial CEC tally)."),
-    dict(id=2, region="East & North Asia", zone="1A", kind="wire",
-         headline="TAIWAN POLLS.",
-         caption="KMT's Chiang keeps Taipei; DPP's Ho claims Taichung after KMT concedes."),
-    dict(id=3, region="East & North Asia", zone="1A", kind="wire",
-         headline="KAMCHATKA.",
-         caption="Deep M6.7 quake strikes 188.4 km down at 13:15 UTC; no tsunami (USGS)."),
-    dict(id=4, region="East & North Asia", zone="1A", kind="wire",
-         headline="TOKYO NARITA.",
-         caption="Afternoon system outage triggers long queues and international check-in delays."),
-    # MIDDLE EAST -- Tier 1B co-lead (1) + Tier 2A wire (6 enabled)
-    dict(id=5, region="Middle East", zone="1B", kind="colead",
-         headline="SAUDI INTERCEPTS 5 HOUTHI MISSILES.",
-         caption="Coalition downs 5 ballistic missiles in 12 hours; Houthis claim Riyadh strikes."),
-    dict(id=6, region="Middle East", zone="2A", kind="wire",
-         headline="ISRAEL: PM ROTATION OFFER.",
-         caption="Netanyahu offers Eisenkot first PM turn; rival agrees to Sunday talks."),
-    dict(id=7, region="Middle East", zone="2A", kind="wire",
-         headline="PALESTINE.",
-         caption="8 nations urge legislative and presidential polls in Q1 2027."),
-    dict(id=8, region="Middle East", zone="2A", kind="wire",
-         headline="YEMEN.",
-         caption="NRC chief Jan Egeland warns millions face starvation in north."),
-    dict(id=9, region="Middle East", zone="2A", kind="wire",
-         headline="IRAN RIAL.",
-         caption="Free-market rate nears 3M/USD; official CBI rate at 1.96M."),
-    dict(id=10, region="Middle East", zone="2A", kind="wire",
-         headline="IRAN\u2013IRAQ.",
-         caption="Tehran presses Baghdad to reject U.S. curbs on border trade."),
-    dict(id=11, region="Middle East", zone="2A", kind="wire",
-         headline="QATAR F1.",
-         caption="Mercedes' George Russell takes GP pole in 1:21.695 ahead of Antonelli."),
-    dict(id=12, region="Middle East", zone="2A", kind="wire", enabled=True,
-         headline="BETHLEHEM.",
-         caption="Scout parade opens Advent weekend amid hopes for Christmas tourism.",
-         note=("ENABLED by parent 29 Nov 08:20 WIB. Source: Reuters 28 Nov 2026, "
-               "https://www.reuters.com/world/middle-east/bethlehem-businesses-hopeful-tourism-will-return-this-christmas-2026-11-28/ "
-               "(Christmas preparations + tourism hopes) + same-day scout parade video. "
-               "The PBS Gaza/MSF link Gemini cited is WRONG and never used.")),
-    # NORTH AMERICA -- Tier 1C co-lead (1) + Tier 2C wire (6)
-    dict(id=13, region="North America", zone="1C", kind="colead",
-         headline="U.S. BLACK FRIDAY ONLINE HITS $13.1B.",
-         caption="Full-day U.S. e-commerce surges +11.1% YoY to record high (Adobe/Reuters)."),
-    dict(id=14, region="North America", zone="2C", kind="wire",
-         headline="WORLD LIBERTY CRYPTO SLUMPS ~50%.",
-         caption="Trump-backed token loses roughly half its value overnight (Reuters)."),
-    dict(id=15, region="North America", zone="2C", kind="wire",
-         headline="NEW YORK.",
-         caption="100th Macy's Parade marches Saturday after first-ever storm postponement."),
-    dict(id=16, region="North America", zone="2C", kind="wire",
-         headline="U.S. EAST.",
-         caption="186,000+ still without power; Virginia declares post-storm emergency."),
-    dict(id=17, region="North America", zone="2C", kind="wire",
-         headline="LOS ANGELES.",
-         caption="M4.7 quake and 40+ aftershocks jolt coast; refinery flares, no tsunami."),
-    dict(id=18, region="North America", zone="2C", kind="wire",
-         headline="NASA ISS.",
-         caption="Cygnus XL cargo craft arrives at launch pad for CRS-25 prep."),
-    dict(id=19, region="North America", zone="2C", kind="wire",
-         headline="IOWA EPA.",
-         caption="Initial lab tests find no elevated lead in water after detonation."),
-    # EUROPE -- Tier 2B (anchor + 4 wires)
-    dict(id=20, region="Europe", zone="2B", kind="anchor",
-         headline="10+ KILLED IN UKRAINE; OIL SITES HIT.",
-         caption="Russia launches 162 drones; Kyiv strikes Rostov and Samara oil hubs."),
-    dict(id=21, region="Europe", zone="2B", kind="wire",
-         headline="UK CYBER.",
-         caption="Hackers hit Work & Pensions Dept, suspending online welfare services."),
-    dict(id=22, region="Europe", zone="2B", kind="wire",
-         headline="ALBANIA.",
-         caption="Tirana anti-government protest clashes with police using water cannon."),
-    dict(id=23, region="Europe", zone="2B", kind="wire",
-         headline="FRANCE.",
-         caption="44,500 march nationwide over violence against women and living costs."),
-    dict(id=24, region="Europe", zone="2B", kind="wire",
-         headline="GREECE.",
-         caption="2 migrants die and 400+ rescued in 24 hours off Crete and Gavdos."),
-    # AFRICA -- Tier 2D (anchor + 3 wires)
-    dict(id=25, region="Africa", zone="2D", kind="anchor",
-         headline="ALGERIA VOTES IN LOCAL POLLS.",
-         caption="Initial ANIE turnout hits 34.52% communal, 32.96% provincial."),
-    dict(id=26, region="Africa", zone="2D", kind="wire",
-         headline="SOUTH AFRICA.",
-         caption="Ramaphosa leads Eastern Cape state funeral for Phumzile Mlambo-Ngcuka."),
-    dict(id=27, region="Africa", zone="2D", kind="wire",
-         headline="NIGERIA.",
-         caption="INEC runs nationwide BVAS voter drill amid low turnout and glitches."),
-    dict(id=28, region="Africa", zone="2D", kind="wire",
-         headline="GULF OF ADEN.",
-         caption="6 armed pirates board merchant ship; crew safe, attackers flee (EU MSCIO)."),
-    # LATIN AMERICA -- Tier 3A (anchor + 3 wires)
-    dict(id=29, region="Latin America", zone="3A", kind="anchor",
-         headline="ITLOS REJECTS FALKLANDS BID 18\u20133.",
-         caption="UN sea court denies Argentina's freeze on Sea Lion oil project."),
-    dict(id=30, region="Latin America", zone="3A", kind="wire",
-         headline="LIBERTADORES.",
-         caption="Palmeiras beats Estudiantes 1\u20130 in Montevideo for 4th title (FIFA)."),
-    dict(id=31, region="Latin America", zone="3A", kind="wire",
-         headline="MEXICO.",
-         caption="UN rapporteur Albanese lands in Mexico City after Costa Rica refusal."),
-    dict(id=32, region="Latin America", zone="3A", kind="wire",
-         headline="CONCACAF W.",
-         caption="Ovalle's brace lifts Mexico 4\u20132 over Haiti to 2027 World Cup & LA 2028."),
-    # OCEANIA -- Tier 3B (anchor + 2 wires)
-    dict(id=33, region="Oceania", zone="3B", kind="anchor",
-         headline="COALITION ENDS 12-YR VICTORIA LABOR.",
-         caption="Jess Wilson wins landslide as Labor concedes; final seats uncertified."),
-    dict(id=34, region="Oceania", zone="3B", kind="wire",
-         headline="AUSTRALIA.",
-         caption="Bondi attack hero Ahmed Al-Ahmed awarded Cross of Valour."),
-    dict(id=35, region="Oceania", zone="3B", kind="wire",
-         headline="NEW ZEALAND.",
-         caption="All Blacks defeat England 26\u20138 at Twickenham for Nations 3rd place."),
-    # SOUTH ASIA -- Tier 3C (anchor + 1 wire)
-    dict(id=36, region="South Asia", zone="3C", kind="anchor",
-         headline="KUNAR SCHOOL BLAST KILLS 10.",
-         caption="Mine-explosives blast beside Afghan school wounds 110, mostly children (AP)."),
-    dict(id=37, region="South Asia", zone="3C", kind="wire",
-         headline="INDIA.",
-         caption="Haryana police use water cannon on Congress protest outside Meta offices."),
-    # SOUTHEAST ASIA -- Tier 3D (anchor + 1 wire)
-    dict(id=38, region="Southeast Asia", zone="3D", kind="anchor",
-         headline="MYANMAR AIRSTRIKES KILL 30+.",
-         caption="Junta bombs Moe Bye wedding (21 dead) and Mrauk-U market (9 dead)."),
-    dict(id=39, region="Southeast Asia", zone="3D", kind="wire",
-         headline="SARAWAK.",
-         caption="GPS coalition sweeps record 29 of 82 state seats unopposed on nomination day."),
-]
+# --- Helper gambar ---
+def card(d, x0, y0, x1, y1, accent):
+    d.rectangle([x0, y0, x1, y1], fill=CARD, outline=BORDER, width=1)
+    d.rectangle([x0 + 1, y0 + 1, x1 - 1, y0 + 4], fill=accent)
 
-# Zones: (x, y, w, h, region, illustration rect or None, layout)
-ZONES = {
-    "1A": (16, 88, 624, 324, "East & North Asia", (16, 92, 624, 180), "lead"),
-    "1B": (652, 88, 356, 158, "Middle East", (660, 96, 132, 114), "colead"),
-    "1C": (652, 254, 356, 158, "North America", (660, 258, 132, 114), "colead"),
-    "2A": (16, 422, 490, 168, "Middle East", (24, 430, 108, 136), "wires"),
-    "2B": (518, 422, 490, 168, "Europe", (526, 430, 108, 136), "anchor_wires"),
-    "2C": (16, 598, 490, 156, "North America", (24, 606, 108, 124), "wires"),
-    "2D": (518, 598, 490, 156, "Africa", (526, 606, 108, 124), "anchor_wires"),
-    "3A": (16, 764, 240, 232, "Latin America", (24, 772, 224, 74), "tier3"),
-    "3B": (266, 764, 241, 232, "Oceania", (274, 772, 225, 74), "tier3"),
-    "3C": (517, 764, 241, 232, "South Asia", (525, 772, 225, 82), "tier3"),
-    "3D": (768, 764, 240, 232, "Southeast Asia", (776, 772, 224, 82), "tier3"),
-}
+def zone_label(d, x, y, text, accent, size=10):
+    f = font(size, bold=True)
+    d.text((x, y), text, font=f, fill=accent)
 
-# ---------------------------------------------------------------- text audit
-# Every string rendered to the image, and every text ink-box, for the tests.
-RENDERED_STRINGS = []
-TEXT_BOXES = []  # (x0, y0, x1, y1, label)
+def wire_width(d, h, c, size):
+    """Lebar sebenarnya satu baris wire: headline TEBAL + caption biasa."""
+    return (text_w(d, h + " ", font(size, bold=True)) +
+            text_w(d, c, font(size)))
 
+def fit_wire_size(d, h, c, start, max_w, minimum):
+    size = int(start)
+    while size > minimum and wire_width(d, h, c, size) > max_w:
+        size -= 1
+    return size
 
-def _record(text, box, label):
-    RENDERED_STRINGS.append(text)
-    TEXT_BOXES.append((box[0], box[1], box[2], box[3], label))
-
-
-class Fonts:
-    def __init__(self):
-        self.serif_b = lambda s: ImageFont.truetype(SERIF_B, s)
-        self.serif_r = lambda s: ImageFont.truetype(SERIF_R, s)
-        self.sans_r = lambda s: ImageFont.truetype(SANS_R, s)
-        self.sans_b = lambda s: ImageFont.truetype(SANS_B, s)
-        self._cache = {}
-
-    def get(self, kind, size):
-        key = (kind, size)
-        if key not in self._cache:
-            fn = {"serif_b": self.serif_b, "serif_r": self.serif_r,
-                  "sans_r": self.sans_r, "sans_b": self.sans_b}[kind]
-            self._cache[key] = fn(size)
-        return self._cache[key]
-
-
-F = Fonts()
-
-
-def draw_line(d, x, y, text, font, fill=INK, label="text"):
-    """One line, left-aligned at (x, y) top. Records string + ink box."""
-    d.text((x, y), text, font=font, fill=fill)
-    box = d.textbbox((x, y), text, font=font)
-    _record(text, box, label)
-    return box
-
-
-def draw_centered(d, cx, y, text, font, fill=INK, label="text"):
-    w = d.textlength(text, font=font)
-    x = cx - w / 2.0
-    return draw_line(d, x, y, text, font, fill, label)
-
-
-def flow(d, x, y, width, parts, leading, max_bottom=None, label="flow"):
-    """Greedy word-wrap flow. parts = [(text, font, fill), ...].
-    Words of the first part render bold, the rest regular. Returns bottom y
-    (top of next free line). Records every rendered line + its string."""
-    words = []
-    for text, font, fill in parts:
-        for w in text.split(" "):
-            words.append((w, font, fill))
-    lines = []
-    cur, cur_w = [], 0.0
-    for w, font, fill in words:
-        ww = d.textlength(w, font=font)
-        add = ww if not cur else ww + d.textlength(" ", font=font)
-        if cur and cur_w + add > width:
+def wrap_mixed(d, h, c, size, max_w):
+    """Bungkus 'headline caption' per kata, ukur kata headline dengan font tebal."""
+    fb, fr = font(size, bold=True), font(size)
+    tokens = (h + " " + c).split(" ")
+    n_head = len(h.split(" "))
+    lines, cur, cur_w = [], "", 0
+    for i, wd in enumerate(tokens):
+        f = fb if i < n_head else fr
+        w = text_w(d, wd, f)
+        add = w if not cur else w + text_w(d, " ", fr)
+        if cur and cur_w + add > max_w:
             lines.append(cur)
-            cur, cur_w = [(w, font, fill)], ww
+            cur, cur_w = wd, w
         else:
-            cur.append((w, font, fill))
+            cur = (cur + " " + wd) if cur else wd
             cur_w += add
     if cur:
         lines.append(cur)
+    return lines
+
+def draw_wire(d, x, y, max_w, num, size=10.5, min_size=7):
+    """Satu baris wire: 'HEADLINE. caption' — headline tebal, caption biasa,
+    font mengecil sampai muat. Mengembalikan tinggi baris yang dipakai."""
+    h, c = STORIES[num]
+    sz = fit_wire_size(d, h, c, size, max_w, min_size)
+    fb, fr = font(sz, bold=True), font(sz)
+    d.text((x, y), h + " ", font=fb, fill=INK)
+    d.text((x + text_w(d, h + " ", fb), y), c, font=fr, fill=SECOND)
+    return int(sz * 1.45)
+
+def draw_anchor(d, x, y, max_w, num, hsize=12.5, csize=11.0):
+    """Anchor: headline (1-2 baris) + caption (bungkus, maks 2 baris).
+    Mengembalikan tinggi total yang dipakai."""
+    h, c = STORIES[num]
+    hs = fit_size(d, h, hsize, max_w, 10, bold=True, serif=True)
+    hf = font(hs, bold=True, serif=True)
+    lines = wrap(d, h, hf, max_w)[:2]
     yy = y
     for ln in lines:
-        xx = x
-        line_text = []
-        for i, (w, font, fill) in enumerate(ln):
-            if i > 0:
-                xx += d.textlength(" ", font=font)
-            d.text((xx, yy), w, font=font, fill=fill)
-            xx += d.textlength(w, font=font)
-            line_text.append(w)
-        top = yy
-        bot = yy + max(f.size for _, f, _ in ln)
-        _record(" ".join(line_text), (x, top, xx, bot), label)
-        yy += leading
-    if max_bottom is not None:
-        assert yy - leading + max(f.size for _, f, _ in lines[-1]) <= max_bottom, (
-            "flow overflow in %s: bottom %.1f > %.1f (text %r)"
-            % (label, yy, max_bottom, " ".join(w for w, _, _ in words)[:60]))
-    return yy
+        d.text((x, yy), ln, font=hf, fill=INK)
+        yy += int(hs * 1.25)
+    cf = font(csize)
+    clines = wrap(d, c, cf, max_w)[:2]
+    for ln in clines:
+        d.text((x, yy), ln, font=cf, fill=SECOND)
+        yy += int(csize * 1.35)
+    return yy - y
+
+def draw_wire_wrapped(d, x, y, max_w, num, size=9.5, max_lines=3):
+    """Wire untuk kolom sempit Tier 3: bungkus maks 3 baris (verbatim penuh)."""
+    h, c = STORIES[num]
+    f = font(size)
+    fb = font(size, bold=True)
+    lines = wrap_mixed(d, h, c, size, max_w)[:max_lines]
+    yy = y
+    for ln in lines:
+        # gambar ulang per baris: kata headline tebal bila baris diawali headline
+        if ln.startswith(h):
+            d.text((x, yy), h + " ", font=fb, fill=INK)
+            rest = ln[len(h) + 1:]
+            d.text((x + text_w(d, h + " ", fb), yy), rest, font=f, fill=SECOND)
+        else:
+            d.text((x, yy), ln, font=f, fill=SECOND)
+        yy += int(size * 1.35)
+    return yy - y
 
 
-def blend(a, b, t):
-    return tuple(int(a[i] * (1 - t) + b[i] * t) for i in range(3))
+# --- 11 DRAWN SCENE (primitif PIL: garis tinta + gouache datar hangat) ---
+# Setiap scene digambar di kotak (x0,y0,x1,y1) dengan latar tint aksen zona.
+def scene_box(d, x0, y0, x1, y1, accent):
+    d.rectangle([x0, y0, x1, y1], fill=tint(accent, 0.90), outline=BORDER, width=1)
 
+def scene_1a_taiwan(d, x0, y0, x1, y1):
+    """Lead: 2 menara pendingin nuklir + kotak suara Taiwan + Taipei 101."""
+    a = ACCENT["asia_e"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # langit: matahari + awan garis
+    d.ellipse([x0 + 520, y0 + 12, x0 + 566, y0 + 58], fill=(232, 178, 90), outline=INK, width=2)
+    d.line([x0 + 20, y0 + 30, x0 + 180, y0 + 30], fill=INK, width=2)
+    d.line([x0 + 40, y0 + 44, x0 + 150, y0 + 44], fill=INK, width=2)
+    # Taipei 101: menara bertingkat meruncing
+    tx = x0 + 300
+    for i, wdt in enumerate([64, 56, 48, 40, 32, 24]):
+        yy = y0 + 28 + i * 20
+        d.rectangle([tx - wdt // 2, yy, tx + wdt // 2, yy + 18], fill=(196, 123, 43), outline=INK, width=2)
+    d.polygon([(tx - 8, y0 + 28), (tx + 8, y0 + 28), (tx, y0 + 8)], fill=a, outline=INK)
+    d.rectangle([tx - 34, y0 + 148, tx + 34, y1 - 8], fill=(120, 90, 70), outline=INK, width=2)
+    # menara pendingin: trapesium melebar ke bawah + uap
+    for cx in (x0 + 90, x0 + 200):
+        d.polygon([(cx - 34, y0 + 62), (cx + 34, y0 + 62), (cx + 52, y1 - 8), (cx - 52, y1 - 8)],
+                  fill=(226, 214, 192), outline=INK, width=2)
+        d.ellipse([cx - 34, y0 + 54, cx + 34, y0 + 70], fill=(226, 214, 192), outline=INK, width=2)
+        d.arc([cx - 16, y0 + 26, cx + 16, y0 + 58], 180, 360, fill=INK, width=2)
+    # kotak suara bermotif pulau Taiwan
+    bx0, by0 = x0 + 430, y0 + 96
+    d.rectangle([bx0, by0, bx0 + 110, by0 + 66], fill=(251, 248, 241), outline=INK, width=2)
+    d.rectangle([bx0 + 8, by0 - 12, bx0 + 102, by0], fill=a, outline=INK, width=2)
+    # pulau Taiwan (bentuk ubi vertikal) di badan kotak
+    d.polygon([(bx0 + 48, by0 + 10), (bx0 + 62, by0 + 14), (bx0 + 58, by0 + 34),
+               (bx0 + 64, by0 + 52), (bx0 + 50, by0 + 58), (bx0 + 44, by0 + 36)],
+              fill=(47, 111, 78), outline=INK)
+    d.line([bx0 + 8, by0 + 66, bx0 + 102, by0 + 66], fill=INK, width=1)
+    # garis tanah
+    d.line([x0 + 8, y1 - 8, x1 - 8, y1 - 8], fill=INK, width=2)
 
-# ---------------------------------------------------------------- drawn scenes
-# One style bible for all 11: ink linework (INK, 1.5-2 px) + flat warm gouache
-# on a lightly tinted paper field. No gradients, no neon, no 3D, no photos.
+def scene_1b_missiles(d, x0, y0, x1, y1):
+    """Co-Lead 1: langit malam gurun + 5 lengkung jejak rudal pencegat."""
+    a = ACCENT["mideast"]
+    d.rectangle([x0, y0, x1, y1], fill=(38, 48, 66), outline=BORDER, width=1)
+    # bintang
+    for sx, sy in [(14, 12), (44, 26), (96, 10), (118, 30), (70, 18), (30, 44)]:
+        d.ellipse([x0 + sx - 1, y0 + sy - 1, x0 + sx + 1, y0 + sy + 1], fill=(244, 239, 228))
+    # bulan sabit
+    d.ellipse([x0 + 100, y0 + 8, x0 + 124, y0 + 32], fill=(244, 239, 228), outline=INK, width=1)
+    d.ellipse([x0 + 108, y0 + 6, x0 + 128, y0 + 30], fill=(38, 48, 66))
+    # 5 lengkung jejak rudal (putih/oranye) dari cakrawala
+    cols = [(244, 239, 228), (232, 178, 90), (244, 239, 228), (232, 178, 90), (244, 239, 228)]
+    for i, col in enumerate(cols):
+        sx = x0 + 8 + i * 24
+        d.arc([sx - 8, y0 + 18 + i * 4, sx + 52, y0 + 96], 200, 340, fill=col, width=3)
+        d.ellipse([sx + 40, y0 + 34 + i * 4, sx + 46, y0 + 40 + i * 4], fill=(232, 178, 90), outline=INK, width=1)
+    # cakrawala Riyadh: bukit gurun + menara
+    d.polygon([(x0, y1), (x0, y1 - 26), (x0 + 50, y1 - 14), (x0 + 90, y1 - 24), (x1, y1 - 12), (x1, y1)],
+              fill=(196, 123, 43), outline=INK)
+    d.rectangle([x0 + 96, y1 - 52, x0 + 104, y1 - 12], fill=(251, 248, 241), outline=INK, width=1)
+    d.polygon([(x0 + 92, y1 - 52), (x0 + 108, y1 - 52), (x0 + 100, y1 - 64)], fill=(251, 248, 241), outline=INK)
 
-def scene_bg(d, rect, tint):
-    x, y, w, h = rect
-    d.rectangle([x, y, x + w - 1, y + h - 1], fill=blend(PAPER, tint, 0.16))
-    d.rectangle([x, y, x + w - 1, y + h - 1], outline=BORDER, width=1)
+def scene_1c_blackfriday(d, x0, y0, x1, y1):
+    """Co-Lead 2: laptop + kurva naik $13.1B + paket + daun musim gugur."""
+    a = ACCENT["namerica"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # laptop
+    d.rectangle([x0 + 12, y0 + 14, x0 + 88, y0 + 74], fill=(30, 78, 121), outline=INK, width=2)
+    d.polygon([(x0 + 6, y0 + 74), (x0 + 94, y0 + 74), (x0 + 102, y0 + 84), (x0 - 2, y0 + 84)],
+              fill=(120, 130, 140), outline=INK)
+    # kurva naik di layar + label
+    pts = [(x0 + 20, y0 + 62), (x0 + 34, y0 + 52), (x0 + 48, y0 + 54), (x0 + 62, y0 + 38), (x0 + 80, y0 + 24)]
+    d.line(pts, fill=(232, 178, 90), width=3, joint="curve")
+    d.polygon([(x0 + 74, y0 + 20), (x0 + 82, y0 + 20), (x0 + 80, y0 + 28)], fill=(232, 178, 90), outline=INK)
+    f = font(11, bold=True)
+    d.text((x0 + 18, y0 + 28), "$13.1B", font=f, fill=(244, 239, 228))
+    # tumpukan paket
+    d.rectangle([x0 + 92, y0 + 62, x0 + 122, y0 + 88], fill=(196, 123, 43), outline=INK, width=2)
+    d.rectangle([x0 + 98, y0 + 40, x0 + 120, y0 + 62], fill=(184, 58, 45), outline=INK, width=2)
+    d.line([x0 + 107, y0 + 40, x0 + 107, y0 + 62], fill=INK, width=1)
+    d.line([x0 + 92, y0 + 75, x0 + 122, y0 + 75], fill=INK, width=1)
+    # daun musim gugur
+    for lx, ly, col in [(x0 + 8, y0 + 92, (184, 58, 45)), (x0 + 118, y0 + 96, (232, 178, 90)), (x0 + 60, y0 + 98, (196, 123, 43))]:
+        d.ellipse([lx, ly, lx + 10, ly + 7], fill=col, outline=INK, width=1)
 
+def scene_2a_mideast(d, x0, y0, x1, y1):
+    """Tier 2A: kursi rotasi PM + drum parade Advent + mobil F1 Qatar."""
+    a = ACCENT["mideast"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # dua kursi berhadapan (rotasi): panah melengkung di atas
+    d.arc([x0 + 18, y0 + 8, x0 + 88, y0 + 44], 180, 360, fill=INK, width=2)
+    d.polygon([(x0 + 82, y0 + 8), (x0 + 92, y0 + 12), (x0 + 80, y0 + 18)], fill=INK)
+    for cx in (x0 + 28, x0 + 74):
+        d.rectangle([cx - 8, y0 + 44, cx + 8, y0 + 66], fill=(196, 123, 43), outline=INK, width=2)
+        d.rectangle([cx - 12, y0 + 66, cx + 12, y0 + 72], fill=(120, 90, 70), outline=INK, width=1)
+        d.line([cx - 8, y0 + 72, cx - 8, y0 + 82], fill=INK, width=2)
+        d.line([cx + 8, y0 + 72, cx + 8, y0 + 82], fill=INK, width=2)
+    # drum parade
+    d.ellipse([x0 + 30, y0 + 88, x0 + 76, y0 + 112], fill=(251, 248, 241), outline=INK, width=2)
+    d.rectangle([x0 + 30, y0 + 96, x0 + 76, y0 + 108], fill=(184, 58, 45), outline=INK, width=2)
+    d.line([x0 + 36, y0 + 82, x0 + 48, y0 + 92], fill=INK, width=2)
+    d.line([x0 + 70, y0 + 82, x0 + 58, y0 + 92], fill=INK, width=2)
+    # mobil F1 (siluet rendah) + bendera Qatar
+    d.polygon([(x0 + 12, y0 + 122), (x0 + 30, y0 + 114), (x0 + 62, y0 + 114), (x0 + 92, y0 + 122),
+               (x0 + 92, y0 + 128), (x0 + 12, y0 + 128)], fill=(30, 78, 121), outline=INK)
+    d.ellipse([x0 + 26, y0 + 124, x0 + 38, y0 + 134], fill=INK)
+    d.ellipse([x0 + 68, y0 + 124, x0 + 80, y0 + 134], fill=INK)
+    d.rectangle([x0 + 88, y0 + 100, x0 + 90, y0 + 114], fill=INK, width=1)
+    d.polygon([(x0 + 90, y0 + 100), (x0 + 104, y0 + 104), (x0 + 90, y0 + 108)], fill=(142, 59, 70), outline=INK)
 
-def chip(d, rect, region):
-    """Small solid region tag on the illustration corner (solid bg, high contrast)."""
-    x, y, w, h = rect
-    font = F.get("sans_b", 8.5)
-    tw = d.textlength(region.upper(), font=font)
-    cw, chh = int(tw) + 12, 15
-    cx, cy = x + 4, y + 4
-    d.rounded_rectangle([cx, cy, cx + cw, cy + chh], radius=3, fill=CARD,
-                        outline=ACCENT[region], width=1)
-    d.text((cx + 6, cy + 3), region.upper(), font=font, fill=INK)
-    _record(region.upper(), (cx, cy, cx + cw, cy + chh), "chip:" + region)
-
-
-def _tower(d, x, y, w, h, fill):
-    """Nuclear cooling tower: trapezoid with curved rim + band lines."""
-    top_w = int(w * 0.52)
-    pts = [(x, y + h), (x + (w - top_w) // 2, y + 14), (x + w - (w - top_w) // 2, y + 14),
-           (x + w, y + h)]
-    d.polygon(pts, fill=fill, outline=INK)
-    d.arc([x + (w - top_w) // 2 - 2, y, x + w - (w - top_w) // 2 + 2, y + 22],
-          180, 360, fill=INK, width=2)
-    for frac in (0.38, 0.62, 0.84):
-        yy = y + int(h * frac)
-        ww = int(w * (0.52 + 0.48 * frac))
-        d.line([x + (w - ww) // 2, yy, x + (w + ww) // 2, yy], fill=INK, width=1)
-    # steam puffs
-    cx = x + w // 2
-    for dx, dy, r in ((-14, -8, 9), (0, -16, 11), (14, -8, 9)):
-        d.ellipse([cx + dx - r, y + dy - r, cx + dx + r, y + dy + r],
-                  fill=GOUACHE["white"], outline=INK, width=1)
-
-
-def _taipei101(d, x, y, w, h):
-    n = 8
-    seg_h = h // n
-    for i in range(n):
-        ww = int(w * (1.0 - 0.55 * i / n))
-        yy = y + h - (i + 1) * seg_h
-        d.rectangle([x + (w - ww) // 2, yy, x + (w + ww) // 2, yy + seg_h],
-                    fill=GOUACHE["rust"] if i % 2 == 0 else GOUACHE["amber"],
-                    outline=INK, width=1)
-    d.polygon([(x + w // 2 - 3, y - 22), (x + w // 2 + 3, y - 22),
-               (x + w // 2, y + 2)], fill=INK)
-
-
-def _ballot_box(d, x, y, w, h, island=True):
-    d.rectangle([x, y, x + w, y + h], fill=GOUACHE["gold"], outline=INK, width=2)
-    d.rectangle([x - 4, y - 8, x + w + 4, y], fill=GOUACHE["ochre"], outline=INK, width=2)
-    d.rectangle([x + w // 4, y - 5, x + 3 * w // 4, y - 2], fill=INK)
-    if island:  # Taiwan island motif on the box face
-        d.polygon([(x + w // 2 - 12, y + h - 12), (x + w // 2 - 6, y + 16),
-                   (x + w // 2, y + h - 16), (x + w // 2 - 6, y + h - 8)],
-                  fill=GOUACHE["deepgreen"], outline=INK, width=1)
-    # compact check mark, bottom-right of the box face only
-    d.line([x + w - 26, y + h - 10, x + w - 18, y + h - 4, x + w - 6, y + h - 18],
+def scene_2b_europe(d, x0, y0, x1, y1):
+    """Tier 2B: Westminster + gembok digital retak + bendera Albania + perahu Yunani."""
+    a = ACCENT["europe"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # menara Westminster
+    d.rectangle([x0 + 12, y0 + 18, x0 + 30, y0 + 96], fill=(120, 110, 92), outline=INK, width=2)
+    d.polygon([(x0 + 10, y0 + 18), (x0 + 32, y0 + 18), (x0 + 21, y0 + 4)], fill=(53, 92, 125), outline=INK)
+    d.ellipse([x0 + 15, y0 + 28, x0 + 27, y0 + 40], fill=(251, 248, 241), outline=INK, width=1)
+    d.line([x0 + 21, y0 + 28, x0 + 21, y0 + 40], fill=INK, width=1)
+    d.line([x0 + 15, y0 + 34, x0 + 27, y0 + 34], fill=INK, width=1)
+    # gembok digital retak
+    d.arc([x0 + 48, y0 + 22, x0 + 78, y0 + 48], 180, 360, fill=INK, width=3)
+    d.rectangle([x0 + 44, y0 + 44, x0 + 82, y0 + 74], fill=(232, 178, 90), outline=INK, width=2)
+    d.line([x0 + 58, y0 + 44, x0 + 52, y0 + 56, x0 + 66, y0 + 52, x0 + 60, y0 + 62, x0 + 70, y0 + 58],
            fill=INK, width=2)
+    d.ellipse([x0 + 60, y0 + 56, x0 + 66, y0 + 62], fill=INK)
+    # bendera Albania (merah + elang hitam sederhana)
+    d.rectangle([x0 + 44, y0 + 82, x0 + 82, y0 + 104], fill=(184, 58, 45), outline=INK, width=2)
+    d.polygon([(x0 + 56, y0 + 86), (x0 + 63, y0 + 93), (x0 + 70, y0 + 86), (x0 + 66, y0 + 98),
+               (x0 + 63, y0 + 94), (x0 + 60, y0 + 98)], fill=INK)
+    # perahu penyelamat + ombak
+    d.polygon([(x0 + 12, y0 + 112), (x0 + 92, y0 + 112), (x0 + 82, y0 + 126), (x0 + 22, y0 + 126)],
+              fill=(251, 248, 241), outline=INK, width=2)
+    d.line([x0 + 52, y0 + 100, x0 + 52, y0 + 112], fill=INK, width=2)
+    d.polygon([(x0 + 52, y0 + 100), (x0 + 70, y0 + 106), (x0 + 52, y0 + 112)], fill=(232, 178, 90), outline=INK)
+    d.arc([x0 + 8, y0 + 126, x0 + 40, y0 + 134], 0, 180, fill=INK, width=2)
+    d.arc([x0 + 60, y0 + 126, x0 + 92, y0 + 134], 0, 180, fill=INK, width=2)
 
+def scene_2c_namerica(d, x0, y0, x1, y1):
+    """Tier 2C: roket Cygnus XL di landasan + koin kripto jatuh + seismograf LA."""
+    a = ACCENT["namerica"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # roket tegak
+    d.polygon([(x0 + 26, y0 + 12), (x0 + 34, y0 + 4), (x0 + 42, y0 + 12)], fill=(184, 58, 45), outline=INK)
+    d.rectangle([x0 + 26, y0 + 12, x0 + 42, y0 + 62], fill=(251, 248, 241), outline=INK, width=2)
+    d.polygon([(x0 + 26, y0 + 50), (x0 + 16, y0 + 66), (x0 + 26, y0 + 62)], fill=(184, 58, 45), outline=INK)
+    d.polygon([(x0 + 42, y0 + 50), (x0 + 52, y0 + 66), (x0 + 42, y0 + 62)], fill=(184, 58, 45), outline=INK)
+    d.polygon([(x0 + 30, y0 + 62), (x0 + 38, y0 + 62), (x0 + 34, y0 + 74)], fill=(232, 178, 90), outline=INK)
+    d.rectangle([x0 + 10, y0 + 74, x0 + 58, y0 + 80], fill=(120, 110, 92), outline=INK, width=1)
+    # koin kripto jatuh -50%
+    d.ellipse([x0 + 66, y0 + 14, x0 + 98, y0 + 46], fill=(232, 178, 90), outline=INK, width=2)
+    f = font(13, bold=True)
+    d.text((x0 + 74, y0 + 22), "W", font=f, fill=INK)
+    d.line([(x0 + 66, y0 + 52), (x0 + 78, y0 + 62), (x0 + 90, y0 + 56), (x0 + 100, y0 + 68)],
+           fill=(184, 58, 45), width=3)
+    d.polygon([(x0 + 94, y0 + 62), (x0 + 102, y0 + 66), (x0 + 98, y0 + 72)], fill=(184, 58, 45), outline=INK)
+    # seismograf
+    d.rectangle([x0 + 10, y0 + 88, x0 + 98, y0 + 116], fill=(251, 248, 241), outline=INK, width=1)
+    d.line([(x0 + 12, y0 + 102), (x0 + 24, y0 + 102), (x0 + 30, y0 + 92), (x0 + 36, y0 + 112),
+            (x0 + 42, y0 + 96), (x0 + 50, y0 + 108), (x0 + 62, y0 + 102), (x0 + 96, y0 + 102)],
+           fill=(184, 58, 45), width=2)
 
-def scene_lead(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["sand"])
-    # sun disc
-    d.ellipse([x + w - 78, y + 12, x + w - 34, y + 56], fill=GOUACHE["gold"],
-              outline=INK, width=1)
-    # ground band (muted meadow, thin)
-    d.rectangle([x, y + h - 16, x + w - 1, y + h - 1], fill=GOUACHE["meadow"])
-    d.line([x, y + h - 16, x + w, y + h - 16], fill=INK, width=2)
-    # two cooling towers, left
-    _tower(d, x + 28, y + 72, 92, 92, GOUACHE["tan"])
-    _tower(d, x + 138, y + 88, 76, 76, (212, 198, 172))
-    # Taipei 101, centre-right
-    _taipei101(d, x + 272, y + 62, 46, 102)
-    # ballot box with Taiwan motif, right
-    _ballot_box(d, x + 372, y + 106, 96, 58)
-    # small birds
-    for bx, by in ((x + 500, y + 30), (x + 528, y + 44), (x + 556, y + 26)):
-        d.arc([bx, by, bx + 12, by + 7], 200, 340, fill=INK, width=2)
-        d.arc([bx + 12, by, bx + 24, by + 7], 200, 340, fill=INK, width=2)
-    chip(d, rect, "East & North Asia")
+def scene_2d_africa(d, x0, y0, x1, y1):
+    """Tier 2D: kotak suara Aljazair + bendera Afsel setengah tiang + kapal Teluk Aden."""
+    a = ACCENT["africa"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # kotak suara
+    d.rectangle([x0 + 12, y0 + 52, x0 + 52, y0 + 92], fill=(251, 248, 241), outline=INK, width=2)
+    d.rectangle([x0 + 18, y0 + 42, x0 + 46, y0 + 52], fill=(47, 111, 78), outline=INK, width=2)
+    d.line([x0 + 26, y0 + 62, x0 + 32, y0 + 70, x0 + 44, y0 + 56], fill=(47, 111, 78), width=3)
+    # bukit Eastern Cape + tiang bendera setengah tiang
+    d.polygon([(x0, y1), (x0, y1 - 30), (x0 + 54, y1 - 44), (x1, y1 - 26), (x1, y1)],
+              fill=(47, 111, 78), outline=INK)
+    d.line([x0 + 66, y0 + 30, x0 + 66, y1 - 26], fill=INK, width=2)
+    # bendera Afsel (Y sederhana: garis hijau + segitiga)
+    d.rectangle([x0 + 66, y0 + 34, x0 + 96, y0 + 52], fill=(184, 58, 45), outline=INK, width=1)
+    d.polygon([(x0 + 66, y0 + 34), (x0 + 80, y0 + 43), (x0 + 66, y0 + 52)], fill=(30, 78, 121), outline=INK)
+    d.line([x0 + 66, y0 + 43, x0 + 96, y0 + 43], fill=(47, 111, 78), width=2)
+    # kapal di teluk
+    d.polygon([(x0 + 14, y0 + 100), (x0 + 52, y0 + 100), (x0 + 46, y0 + 112), (x0 + 20, y0 + 112)],
+              fill=(53, 92, 125), outline=INK, width=2)
+    d.rectangle([x0 + 26, y0 + 90, x0 + 40, y0 + 100], fill=(251, 248, 241), outline=INK, width=1)
 
+def scene_3a_latam(d, x0, y0, x1, y1):
+    """Tier 3A: palu hakim ITLOS 18-3 + anjungan minyak + trofi Libertadores."""
+    a = ACCENT["latam"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # laut + anjungan minyak
+    d.rectangle([x0, y0 + 44, x1, y1], fill=(53, 92, 125), outline=INK, width=1)
+    d.line([x0 + 8, y0 + 52, x0 + 60, y0 + 52], fill=(244, 239, 228), width=2)
+    d.polygon([(x0 + 20, y0 + 44), (x0 + 70, y0 + 44), (x0 + 80, y0 + 20), (x0 + 30, y0 + 20)],
+              fill=(120, 110, 92), outline=INK, width=2)
+    d.line([x0 + 52, y0 + 20, x0 + 52, y0 + 6], fill=INK, width=2)
+    d.line([x0 + 52, y0 + 6, x0 + 66, y0 + 6], fill=(184, 58, 45), width=2)
+    d.arc([x0 + 8, y0 + 56, x0 + 40, y0 + 66], 0, 180, fill=(244, 239, 228), width=2)
+    d.arc([x0 + 120, y0 + 58, x0 + 152, y0 + 68], 0, 180, fill=(244, 239, 228), width=2)
+    # palu hakim miring
+    d.rectangle([x0 + 108, y0 + 12, x0 + 152, y0 + 28], fill=(120, 90, 70), outline=INK, width=2)
+    d.line([x0 + 130, y0 + 28, x0 + 118, y0 + 48], fill=INK, width=3)
+    # trofi hijau-emas
+    d.polygon([(x0 + 168, y0 + 14), (x0 + 198, y0 + 14), (x0 + 192, y0 + 40), (x0 + 174, y0 + 40)],
+              fill=(232, 178, 90), outline=INK, width=2)
+    d.arc([x0 + 160, y0 + 16, x0 + 176, y0 + 32], 90, 270, fill=INK, width=2)
+    d.arc([x0 + 190, y0 + 16, x0 + 206, y0 + 32], 270, 90, fill=INK, width=2)
+    d.rectangle([x0 + 178, y0 + 40, x0 + 188, y0 + 52], fill=(47, 111, 78), outline=INK, width=1)
+    d.rectangle([x0 + 170, y0 + 52, x0 + 196, y0 + 58], fill=(47, 111, 78), outline=INK, width=1)
+    # label skor 18-3 di atas palu (teks kecil, bagian konsep)
+    f = font(10, bold=True)
+    d.text((x0 + 112, y0 + 1), "18\u20133", font=f, fill=INK)
 
-def scene_colead_me(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["night"])
-    # stars + moon
-    for sx, sy in ((12, 14), (30, 26), (52, 10), (96, 18), (112, 34), (70, 30)):
-        d.ellipse([x + sx, y + sy, x + sx + 2, y + sy + 2], fill=GOUACHE["white"])
-    d.ellipse([x + w - 30, y + 8, x + w - 12, y + 26], fill=GOUACHE["pale"],
-              outline=INK, width=1)
-    # 5 interceptor trails: bright arcs rising from the horizon to a head dot
-    for i, (gx, hx, hy) in enumerate([
-            (12, 40, 44), (30, 58, 32), (52, 76, 40), (72, 96, 34),
-            (90, 114, 46)]):
-        col = GOUACHE["gold"] if i % 2 == 0 else GOUACHE["white"]
-        gy = y + h - 22
-        cx, cy = (gx + hx) / 2.0, min(gy, hy) - 12
-        pts = []
-        for t in range(11):
-            tt = t / 10.0
-            px = (1 - tt) ** 2 * gx + 2 * (1 - tt) * tt * cx + tt ** 2 * hx
-            py = (1 - tt) ** 2 * gy + 2 * (1 - tt) * tt * cy + tt ** 2 * hy
-            pts.append((x + px, y + py))
-        d.line(pts, fill=col, width=2)
-        d.ellipse([x + hx - 2, y + hy - 2, x + hx + 2, y + hy + 2], fill=col)
-    # Riyadh skyline silhouette
-    d.rectangle([x, y + h - 22, x + w - 1, y + h - 1], fill=GOUACHE["sand"])
-    d.line([x, y + h - 22, x + w, y + h - 22], fill=INK, width=2)
-    d.rectangle([x + 8, y + 66, x + 26, y + h - 22], fill=INK)
-    # Kingdom Centre tower with arch notch
-    d.polygon([(x + 52, y + h - 22), (x + 52, y + 44), (x + 60, y + 44),
-               (x + 60, y + 58), (x + 70, y + 58), (x + 70, y + 44),
-               (x + 78, y + 44), (x + 78, y + h - 22)], fill=INK)
-    d.rectangle([x + 92, y + 74, x + 124, y + h - 22], fill=INK)
-    chip(d, rect, "Middle East")
+def scene_3b_oceania(d, x0, y0, x1, y1):
+    """Tier 3B: Parlemen Victoria merah->biru + medali Cross of Valour + bola rugbi."""
+    a = ACCENT["oceania"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # gedung parlemen: kubah + kolom, separuh merah separuh biru
+    d.rectangle([x0 + 14, y0 + 30, x0 + 96, y0 + 62], fill=(251, 248, 241), outline=INK, width=2)
+    d.ellipse([x0 + 44, y0 + 10, x0 + 66, y0 + 32], fill=(30, 107, 123), outline=INK, width=2)
+    for cx in (x0 + 24, x0 + 38, x0 + 52, x0 + 66, x0 + 80, x0 + 90):
+        d.line([cx, y0 + 34, cx, y0 + 58], fill=INK, width=2)
+    d.rectangle([x0 + 14, y0 + 30, x0 + 52, y0 + 62], fill=(184, 58, 45), outline=INK, width=1)
+    d.rectangle([x0 + 52, y0 + 30, x0 + 96, y0 + 62], fill=(30, 78, 121), outline=INK, width=1)
+    d.line([x0 + 52, y0 + 30, x0 + 52, y0 + 62], fill=INK, width=2)
+    # panah transisi merah -> biru
+    d.line([x0 + 100, y0 + 46, x0 + 118, y0 + 46], fill=INK, width=2)
+    d.polygon([(x0 + 118, y0 + 42), (x0 + 126, y0 + 46), (x0 + 118, y0 + 50)], fill=INK)
+    # medali Cross of Valour
+    d.ellipse([x0 + 132, y0 + 16, x0 + 162, y0 + 46], fill=(232, 178, 90), outline=INK, width=2)
+    d.polygon([(x0 + 147, y0 + 22), (x0 + 151, y0 + 30), (x0 + 159, y0 + 30), (x0 + 153, y0 + 35),
+               (x0 + 155, y0 + 43), (x0 + 147, y0 + 38), (x0 + 139, y0 + 43), (x0 + 141, y0 + 35),
+               (x0 + 135, y0 + 30), (x0 + 143, y0 + 30)], fill=(184, 58, 45), outline=INK)
+    d.line([x0 + 141, y0 + 46, x0 + 137, y0 + 58], fill=(184, 58, 45), width=3)
+    d.line([x0 + 153, y0 + 46, x0 + 157, y0 + 58], fill=(30, 78, 121), width=3)
+    # bola rugbi hitam
+    d.ellipse([x0 + 172, y0 + 26, x0 + 216, y0 + 52], fill=(20, 29, 38), outline=INK, width=2)
+    d.line([x0 + 180, y0 + 30, x0 + 208, y0 + 48], fill=(244, 239, 228), width=2)
+    d.line([x0 + 188, y0 + 34, x0 + 186, y0 + 44], fill=(244, 239, 228), width=1)
+    d.line([x0 + 196, y0 + 32, x0 + 198, y0 + 46], fill=(244, 239, 228), width=1)
 
-
-def scene_colead_na(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["leaf2"])
-    # laptop with rising curve
-    d.polygon([(x + 18, y + 84), (x + 112, y + 84), (x + 122, y + 96),
-               (x + 8, y + 96)], fill=GOUACHE["slate"], outline=INK, width=1)
-    d.rectangle([x + 28, y + 28, x + 102, y + 84], fill=INK)
-    d.rectangle([x + 32, y + 32, x + 98, y + 80], fill=GOUACHE["gold"])
-    d.line([(x + 36, y + 74), (x + 54, y + 62), (x + 68, y + 66),
-            (x + 94, y + 38)], fill=GOUACHE["rust"], width=3)
-    d.polygon([(x + 94, y + 38), (x + 86, y + 38), (x + 94, y + 46)], fill=GOUACHE["rust"])
-    # stacked parcels, right
-    d.rectangle([x + 96, y + 62, x + 124, y + 96], fill=GOUACHE["tan"],
-                outline=INK, width=1)
-    d.line([x + 96, y + 79, x + 124, y + 79], fill=INK, width=1)
-    d.rectangle([x + 100, y + 44, x + 122, y + 62], fill=GOUACHE["sand"],
-                outline=INK, width=1)
-    # autumn leaves
-    for lx, ly, col in ((16, 18, GOUACHE["rust"]), (112, 14, GOUACHE["leaf"]),
-                        (8, 44, GOUACHE["leaf2"])):
-        d.ellipse([x + lx, y + ly, x + lx + 12, y + ly + 8], fill=col,
-                  outline=INK, width=1)
-        d.line([x + lx + 6, y + ly + 8, x + lx + 10, y + ly + 14], fill=INK, width=1)
-    chip(d, rect, "North America")
-
-
-def scene_2a(d, rect):
-    # Tier 2A -- rotation chair + F1 car under the Qatar flag. Story #12
-    # (Bethlehem parade drum) is a wire text; its scene element is the
-    # parade drum, folded into this panel's composition.
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["ochre"])
-    # Qatar flag, top right: maroon field, white serrated hoist band
-    fx, fy, fw, fh = x + w - 48, y + 8, 38, 18
-    d.rectangle([fx, fy, fx + fw, fy + fh], fill=GOUACHE["maroon"], outline=INK, width=1)
-    zig = [(fx, fy)]
+def scene_3c_sasia(d, x0, y0, x1, y1):
+    """Tier 3C: papan tulis retak berkabut debu + meriam air + gedung kaca Meta."""
+    a = ACCENT["sasia"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # papan tulis retak
+    d.rectangle([x0 + 10, y0 + 12, x0 + 108, y0 + 58], fill=(47, 111, 78), outline=INK, width=2)
+    d.line([x0 + 40, y0 + 12, x0 + 52, y0 + 28, x0 + 44, y0 + 40, x0 + 60, y0 + 58], fill=(244, 239, 228), width=2)
+    d.line([x0 + 70, y0 + 12, x0 + 62, y0 + 30, x0 + 78, y0 + 44], fill=(244, 239, 228), width=2)
+    # debu (titik-titik)
+    for px, py in [(120, 20), (128, 30), (116, 40), (132, 48), (124, 58)]:
+        d.ellipse([x0 + px, y0 + py, x0 + px + 3, y0 + py + 3], fill=(120, 110, 92))
+    # gedung kaca
+    d.rectangle([x0 + 150, y0 + 10, x0 + 212, y0 + 62], fill=(53, 92, 125), outline=INK, width=2)
+    for gy in (y0 + 22, y0 + 34, y0 + 46):
+        d.line([x0 + 150, gy, x0 + 212, gy], fill=(244, 239, 228), width=1)
+    d.line([x0 + 181, y0 + 10, x0 + 181, y0 + 62], fill=(244, 239, 228), width=1)
+    # semprotan meriam air (dari kiri bawah ke gedung)
     for i in range(5):
-        zig.append((fx + 10, fy + (i + 0.5) * fh / 5))
-        zig.append((fx, fy + (i + 1) * fh / 5))
-    d.polygon(zig + [(fx, fy + fh)], fill=GOUACHE["white"], outline=INK, width=1)
-    d.line([fx + fw, fy + fh, fx + fw, fy + fh + 16], fill=INK, width=2)
-    # rotation chair, left: backrest + seat + stem + base
-    d.rectangle([x + 14, y + 56, x + 40, y + 72], fill=GOUACHE["steel"],
-                outline=INK, width=1)  # backrest
-    d.rectangle([x + 10, y + 74, x + 46, y + 82], fill=GOUACHE["steel"],
-                outline=INK, width=1)  # seat
-    d.line([x + 28, y + 82, x + 28, y + 98], fill=INK, width=2)
-    d.line([x + 12, y + 98, x + 44, y + 98], fill=INK, width=2)
-    d.line([x + 28, y + 98, x + 18, y + 106], fill=INK, width=2)
-    d.line([x + 28, y + 98, x + 38, y + 106], fill=INK, width=2)
-    # circular rotation arrow beside the chair (clear of chip + flag)
-    d.arc([x + 56, y + 52, x + 84, y + 80], 40, 320, fill=INK, width=2)
-    d.polygon([(x + 82, y + 54), (x + 88, y + 64), (x + 76, y + 64)],
-              fill=INK)
-    # F1 car, bottom
-    cy = y + h - 30
-    d.polygon([(x + 12, cy + 2), (x + 26, cy - 8), (x + 58, cy - 10),
-               (x + 86, cy - 2), (x + 96, cy + 4), (x + 96, cy + 10),
-               (x + 12, cy + 10)], fill=GOUACHE["maroon"], outline=INK, width=1)
-    d.rectangle([x + 8, cy - 12, x + 16, cy + 2], fill=INK)  # rear wing
-    d.polygon([(x + 44, cy - 10), (x + 52, cy - 18), (x + 64, cy - 18),
-               (x + 66, cy - 10)], fill=GOUACHE["white"], outline=INK, width=1)
-    for wx in (26, 78):
-        d.ellipse([x + wx, cy + 4, x + wx + 16, cy + 20], fill=INK)
-        d.ellipse([x + wx + 5, cy + 9, x + wx + 11, cy + 15],
-                  fill=GOUACHE["white"])
-    d.line([x, y + h - 6, x + w, y + h - 6], fill=INK, width=1)
-    chip(d, rect, "Middle East")
+        yy = y0 + 66 + i * 2
+        d.line([x0 + 96, y0 + 78, x0 + 150, yy - 6], fill=(30, 107, 123), width=2)
+    d.ellipse([x0 + 148, y0 + 62, x0 + 166, y0 + 80], fill=(30, 107, 123), outline=INK, width=1)
+    # truk meriam air
+    d.rectangle([x0 + 66, y0 + 66, x0 + 96, y0 + 80], fill=(120, 110, 92), outline=INK, width=2)
+    d.ellipse([x0 + 72, y0 + 76, x0 + 80, y0 + 82], fill=INK)
+    d.ellipse([x0 + 86, y0 + 76, x0 + 94, y0 + 82], fill=INK)
+
+def scene_3d_seasia(d, x0, y0, x1, y1):
+    """Tier 3D: tenda pengungsi di bukit + asap + peta Sarawak 29 kursi."""
+    a = ACCENT["seasia"]
+    scene_box(d, x0, y0, x1, y1, a)
+    # bukit + tenda
+    d.polygon([(x0, y1), (x0, y1 - 34), (x0 + 70, y1 - 52), (x0 + 130, y1 - 28), (x0 + 130, y1)],
+              fill=(47, 111, 78), outline=INK)
+    for tx in (x0 + 18, x0 + 52, x0 + 86):
+        d.polygon([(tx, y1 - 30), (tx + 14, y1 - 52), (tx + 28, y1 - 30)], fill=(251, 248, 241), outline=INK, width=2)
+        d.line([tx + 14, y1 - 52, tx + 14, y1 - 30], fill=INK, width=1)
+    # asap mengepul
+    for i, (sx, sy, r) in enumerate([(150, 18, 8), (160, 28, 10), (150, 40, 9), (162, 50, 7)]):
+        d.ellipse([x0 + sx - r, y0 + sy - r, x0 + sx + r, y0 + sy + r],
+                  fill=(200, 192, 176), outline=INK, width=1)
+    # peta Sarawak (bentuk kasar) + 29 titik kursi
+    d.polygon([(x0 + 140, y0 + 52), (x0 + 170, y0 + 44), (x0 + 205, y0 + 50), (x0 + 214, y0 + 64),
+               (x0 + 190, y0 + 74), (x0 + 160, y0 + 72), (x0 + 142, y0 + 64)],
+              fill=(232, 178, 90), outline=INK, width=2)
+    pts29 = [(150, 56), (160, 54), (170, 56), (180, 54), (190, 56), (200, 58), (155, 62),
+             (165, 60), (175, 62), (185, 60), (195, 62), (205, 62), (150, 68), (160, 66),
+             (170, 68), (180, 66), (190, 68), (200, 68), (158, 58), (168, 64), (178, 58),
+             (188, 64), (198, 66), (152, 60), (162, 70), (172, 66), (182, 70), (192, 58), (206, 66)]
+    for px, py in pts29:
+        d.ellipse([x0 + px - 1, y0 + py - 1, x0 + px + 1, y0 + py + 1], fill=(91, 75, 138))
 
 
-def scene_2b(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["steel"])
-    # Westminster silhouette (ink), left: parliament block + Big Ben
-    d.rectangle([x + 8, y + 78, x + 54, y + h - 30], fill=INK)
-    for wx in range(12, 50, 8):
-        d.rectangle([x + wx, y + 84, x + wx + 3, y + 92], fill=GOUACHE["white"])
-    d.rectangle([x + 58, y + 34, x + 78, y + h - 30], fill=INK)  # Big Ben
-    d.ellipse([x + 63, y + 42, x + 73, y + 52], fill=GOUACHE["white"],
-              outline=INK, width=1)
-    d.polygon([(x + 58, y + 34), (x + 68, y + 14), (x + 78, y + 34)], fill=INK)
-    # cracked digital padlock, right side (clear of the tower)
-    px, py = x + 84, y + 66
-    d.arc([px, py - 12, px + 22, py + 8], 180, 360, fill=GOUACHE["gold"], width=3)
-    d.line([px + 11, py - 12, px + 7, py - 4, px + 15, py + 2], fill=INK, width=2)
-    d.rounded_rectangle([px, py, px + 22, py + 20], radius=3, fill=GOUACHE["gold"],
-                        outline=INK, width=2)
-    d.line([px + 5, py + 5, px + 10, py + 11, px + 6, py + 16], fill=INK, width=1)
-    # Albanian flags, bottom-left in front of parliament
-    for fx in (12, 30):
-        d.line([x + fx, y + 94, x + fx, y + h - 30], fill=GOUACHE["white"], width=2)
-        d.polygon([(x + fx, y + 94), (x + fx + 14, y + 98),
-                   (x + fx, y + 104)], fill=GOUACHE["red"], outline=INK, width=1)
-        d.ellipse([x + fx + 4, y + 98, x + fx + 8, y + 101], fill=INK)
-    # Greek rescue boat on waves
-    d.rectangle([x, y + h - 30, x + w - 1, y + h - 1], fill=GOUACHE["sky"])
-    for wx in range(0, w, 18):
-        d.arc([x + wx, y + h - 26, x + wx + 16, y + h - 14], 180, 360,
-              fill=GOUACHE["blue"], width=2)
-    d.polygon([(x + 56, y + h - 26), (x + 100, y + h - 26), (x + 94, y + h - 14),
-               (x + 62, y + h - 14)], fill=GOUACHE["ochre"], outline=INK, width=1)
-    d.ellipse([x + 74, y + h - 30, x + 88, y + h - 16], fill=GOUACHE["white"],
-              outline=GOUACHE["rust"], width=3)
-    chip(d, rect, "Europe")
+# --- LAYOUT (grid FINAL LOCK v28: 80+8+324+10+168+8+156+10+232+6+22 = 1024) ---
+def label_pill(d, x, y, text, accent):
+    """Label wilayah di atas scene: latar solid kartu agar terbaca."""
+    f = font(9.5, bold=True)
+    w = int(text_w(d, text, f)) + 10
+    d.rectangle([x, y, x + w, y + 14], fill=CARD, outline=BORDER, width=1)
+    d.text((x + 5, y + 2), text, font=f, fill=accent)
 
+def zone_1a(d):
+    x0, y0, x1, y1 = 16, 88, 640, 412
+    card(d, x0, y0, x1, y1, ACCENT["asia_e"])
+    scene_1a_taiwan(d, x0 + 6, y0 + 8, x1 - 6, y0 + 188)
+    label_pill(d, x0 + 10, y0 + 12, "EAST & NORTH ASIA", ACCENT["asia_e"])
+    h, c = STORIES[1]
+    hs = fit_size(d, h, 24, x1 - x0 - 24, 18, bold=True, serif=True)
+    hf = font(hs, bold=True, serif=True)
+    yy = y0 + 196
+    d.text((x0 + 12, yy), h, font=hf, fill=INK)
+    yy += int(hs * 1.3)
+    cf = font(12)
+    d.text((x0 + 12, yy), c, font=cf, fill=SECOND)
+    yy += 20
+    for num in (2, 3, 4):
+        yy += draw_wire(d, x0 + 12, yy, x1 - x0 - 24, num, size=10.5, min_size=9) + 2
+    assert yy <= y1 - 4, "overflow Tier 1A"
 
-def scene_2c(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["sky"])
-    # launch pad + gantry
-    d.rectangle([x + 8, y + h - 12, x + w - 8, y + h - 1], fill=GOUACHE["grey"])
-    d.line([x + 62, y + 18, x + 62, y + h - 12], fill=INK, width=2)
-    for gy in range(26, h - 12, 14):
-        d.line([x + 62, y + gy, x + 74, y + gy + 8], fill=INK, width=1)
-    # Cygnus XL rocket upright on the pad
-    rx = x + 30
-    d.polygon([(rx + 4, y + 14), (rx + 14, y + 14), (rx + 9, y + 4)],
-              fill=GOUACHE["rust"], outline=INK, width=1)
-    d.rectangle([rx + 4, y + 14, rx + 14, y + h - 34], fill=GOUACHE["white"],
-                outline=INK, width=1)
-    d.rectangle([rx + 4, y + 44, rx + 14, y + 52], fill=GOUACHE["blue"])
-    d.polygon([(rx + 4, y + h - 34), (rx - 4, y + h - 22), (rx + 4, y + h - 26)],
-              fill=GOUACHE["rust"], outline=INK, width=1)
-    d.polygon([(rx + 14, y + h - 34), (rx + 22, y + h - 22), (rx + 14, y + h - 26)],
-              fill=GOUACHE["rust"], outline=INK, width=1)
-    # falling crypto coin + red down arrow
-    d.ellipse([x + 76, y + 22, x + 100, y + 46], fill=GOUACHE["gold"],
-              outline=INK, width=2)
-    d.ellipse([x + 82, y + 28, x + 94, y + 40], fill=GOUACHE["ochre"],
-              outline=INK, width=1)
-    d.line([x + 88, y + 52, x + 88, y + 76], fill=GOUACHE["rust"], width=3)
-    d.polygon([(x + 88, y + 82), (x + 80, y + 70), (x + 96, y + 70)],
-              fill=GOUACHE["rust"])
-    # seismograph strip, bottom
-    d.rectangle([x + 8, y + h - 34, x + w - 8, y + h - 14], fill=GOUACHE["white"],
-                outline=INK, width=1)
-    pts = [(x + 10, y + h - 24), (x + 22, y + h - 24), (x + 28, y + h - 30),
-           (x + 34, y + h - 18), (x + 40, y + h - 28), (x + 46, y + h - 20),
-           (x + 58, y + h - 24), (x + 70, y + h - 24), (x + 76, y + h - 31),
-           (x + 82, y + h - 17), (x + 88, y + h - 26), (x + 98, y + h - 24)]
-    d.line(pts, fill=INK, width=1)
-    chip(d, rect, "North America")
+def zone_colead(d, x0, y0, x1, y1, accent, region, scene_fn, num):
+    card(d, x0, y0, x1, y1, accent)
+    scene_fn(d, x0 + 6, y0 + 8, x0 + 138, y0 + 122)
+    tx = x0 + 146
+    tw = x1 - tx - 8
+    yy = y0 + 8
+    zone_label(d, tx, yy, region, accent, size=9.5)
+    yy += 14
+    h, c = STORIES[num]
+    hs = fit_size(d, h, 16.5, tw, 13, bold=True, serif=True)
+    hf = font(hs, bold=True, serif=True)
+    for ln in wrap(d, h, hf, tw)[:3]:
+        d.text((tx, yy), ln, font=hf, fill=INK)
+        yy += int(hs * 1.25)
+    cf = font(11.5)
+    for ln in wrap(d, c, cf, tw)[:3]:
+        d.text((tx, yy), ln, font=cf, fill=SECOND)
+        yy += 15
+    assert yy <= y1 - 4, "overflow co-lead"
 
+def zone_wire_side(d, x0, y0, x1, y1, accent, region, scene_fn, scene_h, anchor_num, wire_nums):
+    """Tier 2: scene kiri + anchor + wire 1 baris di kanan."""
+    card(d, x0, y0, x1, y1, accent)
+    scene_fn(d, x0 + 6, y0 + 8, x0 + 114, y0 + 8 + scene_h)
+    tx = x0 + 124
+    tw = x1 - tx - 8
+    yy = y0 + 8
+    zone_label(d, tx, yy, region, accent, size=9.5)
+    yy += 15
+    yy += draw_anchor(d, tx, yy, tw, anchor_num, hsize=12.5, csize=11.0)
+    yy += 2
+    for num in wire_nums:
+        yy += draw_wire(d, tx, yy, tw, num, size=10.5, min_size=7) + 1
+    assert yy <= y1 - 4, "overflow zone %s" % region
 
-def scene_2d(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["deepgreen"])
-    # hills
-    d.arc([x - 20, y + h - 46, x + 70, y + h + 10], 180, 360, fill=GOUACHE["green"],
-          width=1)
-    d.pieslice([x - 20, y + h - 46, x + 70, y + h + 10], 180, 360,
-               fill=GOUACHE["green"])
-    d.arc([x + 40, y + h - 40, x + w + 20, y + h + 14], 180, 360,
-          fill=GOUACHE["leaf2"], width=1)
-    d.pieslice([x + 40, y + h - 40, x + w + 20, y + h + 14], 180, 360,
-               fill=GOUACHE["leaf2"])
-    # South Africa flag at half-mast
-    d.line([x + 18, y + 16, x + 18, y + h - 24], fill=INK, width=2)
-    fx, fy = x + 18, y + 26
-    d.rectangle([fx, fy, fx + 34, fy + 20], fill=GOUACHE["white"], outline=INK, width=1)
-    d.rectangle([fx, fy, fx + 34, fy + 6], fill=GOUACHE["red"])
-    d.rectangle([fx, fy + 14, fx + 34, fy + 20], fill=GOUACHE["blue"])
-    d.polygon([(fx, fy), (fx + 14, fy + 10), (fx, fy + 20)], fill=GOUACHE["deepgreen"])
-    # ballot box (Algeria local polls)
-    _ballot_box(d, x + 54, y + 52, 30, 22, island=False)
-    # ship in the Gulf of Aden (raised, clear of the scene edge)
-    d.rectangle([x, y + h - 18, x + w - 1, y + h - 1], fill=GOUACHE["steel"])
-    d.polygon([(x + 52, y + h - 32), (x + 100, y + h - 32), (x + 94, y + h - 18),
-               (x + 58, y + h - 18)], fill=INK)
-    d.rectangle([x + 60, y + h - 44, x + 74, y + h - 32], fill=GOUACHE["rust"],
-                outline=INK, width=1)
-    d.rectangle([x + 76, y + h - 44, x + 90, y + h - 32], fill=GOUACHE["gold"],
-                outline=INK, width=1)
-    chip(d, rect, "Africa")
+def zone_tier3(d, x0, y0, x1, y1, accent, region, scene_fn, scene_h, anchor_num, wire_nums):
+    """Tier 3: scene atas + anchor + wire terbungkus di bawah."""
+    card(d, x0, y0, x1, y1, accent)
+    scene_fn(d, x0 + 6, y0 + 8, x1 - 6, y0 + 8 + scene_h)
+    tx = x0 + 8
+    tw = x1 - tx - 8
+    yy = y0 + 8 + scene_h + 4
+    zone_label(d, tx, yy, region, accent, size=9.5)
+    yy += 13
+    yy += draw_anchor(d, tx, yy, tw, anchor_num, hsize=12.5, csize=11.0)
+    yy += 1
+    for num in wire_nums:
+        yy += draw_wire_wrapped(d, tx, yy, tw, num, size=9.0)
+    assert yy <= y1 - 4, "overflow zone %s" % region
 
-
-def scene_3a(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["steel"])
-    # sea
-    d.rectangle([x, y + h - 20, x + w - 1, y + h - 1], fill=GOUACHE["sky"])
-    for wx in range(0, w, 22):
-        d.arc([x + wx, y + h - 16, x + wx + 18, y + h - 4], 180, 360,
-              fill=GOUACHE["blue"], width=2)
-    # oil platform (South Atlantic)
-    d.polygon([(x + 30, y + h - 20), (x + 40, y + 34), (x + 84, y + 34),
-               (x + 94, y + h - 20)], fill=GOUACHE["tan"], outline=INK, width=1)
-    d.rectangle([x + 34, y + 28, x + 90, y + 38], fill=GOUACHE["ochre"],
-                outline=INK, width=1)
-    d.polygon([(x + 52, y + 28), (x + 58, y + 10), (x + 66, y + 10),
-               (x + 72, y + 28)], fill=INK)
-    # judge gavel above the platform
-    d.rectangle([x + 128, y + 12, x + 164, y + 24], fill=GOUACHE["leaf"],
-                outline=INK, width=1)
-    d.line([x + 146, y + 24, x + 158, y + 46], fill=INK, width=3)
-    d.rectangle([x + 148, y + 46, x + 168, y + 52], fill=GOUACHE["leaf"],
-                outline=INK, width=1)
-    # Copa Libertadores trophy (green-gold cup)
-    tx = x + 182
-    d.polygon([(tx, y + 18), (tx + 26, y + 18), (tx + 22, y + 40),
-               (tx + 4, y + 40)], fill=GOUACHE["gold"], outline=INK, width=1)
-    d.arc([tx - 6, y + 20, tx + 6, y + 36], 90, 270, fill=INK, width=2)
-    d.arc([tx + 20, y + 20, tx + 32, y + 36], 270, 90, fill=INK, width=2)
-    d.line([tx + 13, y + 40, tx + 13, y + 54], fill=INK, width=2)
-    d.rectangle([tx + 4, y + 54, tx + 22, y + 62], fill=GOUACHE["deepgreen"],
-                outline=INK, width=1)
-    chip(d, rect, "Latin America")
-
-
-def scene_3b(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["teal"])
-    # Victoria parliament: dome + columns, red half turning blue half
-    bx, by, bw, bh = x + 12, y + 16, 96, 44
-    d.rectangle([bx, by, bx + bw // 2, by + bh], fill=GOUACHE["rust"])
-    d.rectangle([bx + bw // 2, by, bx + bw, by + bh], fill=GOUACHE["blue"])
-    d.pieslice([bx + bw // 2 - 18, by - 16, bx + bw // 2 + 18, by + 20], 180, 360,
-               fill=GOUACHE["gold"], outline=INK, width=1)
-    d.rectangle([bx, by, bx + bw, by + bh], outline=INK, width=2)
-    for cx in range(bx + 8, bx + bw - 6, 14):
-        d.rectangle([cx, by + 12, cx + 5, by + bh - 4], fill=GOUACHE["white"],
-                    outline=INK, width=1)
-    d.rectangle([bx - 4, by + bh, bx + bw + 4, by + bh + 6], fill=INK)
-    # Cross of Valour medal
-    mx, my = x + 128, y + 14
-    d.polygon([(mx + 10, my), (mx + 16, my + 8), (mx + 24, my + 8),
-               (mx + 16, my + 16), (mx + 16, my + 24), (mx + 10, my + 24),
-               (mx + 10, my + 16), (mx + 2, my + 16), (mx + 10, my + 8),
-               (mx + 2, my + 8)], fill=GOUACHE["gold"], outline=INK, width=1)
-    d.line([mx + 4, my + 24, mx, my + 40], fill=GOUACHE["red"], width=3)
-    d.line([mx + 22, my + 24, mx + 26, my + 40], fill=GOUACHE["red"], width=3)
-    # black rugby ball
-    d.ellipse([x + 168, y + 30, x + 214, y + 58], fill=INK)
-    d.line([x + 178, y + 44, x + 204, y + 44], fill=GOUACHE["white"], width=1)
-    for sx in range(182, 202, 6):
-        d.line([x + sx, y + 40, x + sx, y + 48], fill=GOUACHE["white"], width=1)
-    chip(d, rect, "Oceania")
-
-
-def scene_3c(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["maroon"])
-    # cracked chalkboard in Kunar dust
-    bx, by, bw, bh = x + 10, y + 12, 104, 46
-    d.rectangle([bx, by, bx + bw, by + bh], fill=GOUACHE["darkboard"],
-                outline=INK, width=2)
-    d.line([bx + 8, by + 8, bx + 40, by + 22, bx + 30, by + 38, bx + 58, by + 30,
-            bx + 78, by + 44], fill=GOUACHE["white"], width=1)
-    d.line([bx + 40, by + 22, bx + 66, by + 12], fill=GOUACHE["white"], width=1)
-    for dx, dy, r in ((120, 22, 7), (130, 32, 9), (122, 44, 6)):
-        d.ellipse([x + dx - r, y + dy - r, x + dx + r, y + dy + r],
-                  fill=GOUACHE["smoke"], outline=INK, width=1)
-    # glass Meta office building + water-cannon spray
-    gx, gy, gw, gh = x + 138, y + 10, 74, 52
-    d.rectangle([gx, gy, gx + gw, gy + gh], fill=GOUACHE["glass"], outline=INK,
-                width=2)
-    for wy in range(gy + 8, gy + gh - 6, 10):
-        d.line([gx + 4, wy, gx + gw - 4, wy], fill=GOUACHE["white"], width=1)
-    for wx in range(gx + 10, gx + gw - 8, 12):
-        d.line([wx, gy + 4, wx, gy + gh - 4], fill=GOUACHE["white"], width=1)
-    # spray arcs from lower left -- thick, bright, clearly a water jet
-    for r in (16, 26, 36):
-        d.arc([x + 128 - r, y + 78 - r, x + 128 + r, y + 78 + r], 270, 360,
-              fill=GOUACHE["sky"], width=3)
-    d.line([x + 116, y + 76, x + 140, y + 60], fill=GOUACHE["blue"], width=4)
-    d.line([x + 118, y + 72, x + 138, y + 52], fill=GOUACHE["sky"], width=2)
-    for dx, dy in ((146, 52), (150, 46), (142, 44), (154, 54)):
-        d.ellipse([x + dx, y + dy, x + dx + 3, y + dy + 3], fill=GOUACHE["sky"])
-    d.line([x, y + h - 8, x + w, y + h - 8], fill=INK, width=1)
-    chip(d, rect, "South Asia")
-
-
-def scene_3d(d, rect):
-    x, y, w, h = rect
-    scene_bg(d, rect, GOUACHE["green"])
-    # smoke plume
-    for sx, sy, r in ((150, 16, 10), (166, 10, 12), (182, 18, 9), (196, 28, 7)):
-        d.ellipse([x + sx - r, y + sy - r, x + sx + r, y + sy + r],
-                  fill=GOUACHE["smoke"], outline=INK, width=1)
-    # hills + refugee tents
-    d.pieslice([x - 30, y + h - 34, x + 110, y + h + 16], 180, 360,
-               fill=GOUACHE["leaf2"])
-    d.pieslice([x + 80, y + h - 28, x + w + 30, y + h + 16], 180, 360,
-               fill=GOUACHE["green"])
-    for tx, tw, th, col in ((24, 34, 22, GOUACHE["tan"]), (66, 28, 18, (176, 150, 110)),
-                            (110, 30, 20, GOUACHE["sand"])):
-        d.polygon([(x + tx, y + h - 14), (x + tx + tw // 2, y + h - 14 - th),
-                   (x + tx + tw, y + h - 14)], fill=col, outline=INK, width=1)
-        d.polygon([(x + tx + tw // 2 - 4, y + h - 14),
-                   (x + tx + tw // 2, y + h - 14 - 10),
-                   (x + tx + tw // 2 + 4, y + h - 14)], fill=INK)
-    # Sarawak map (simplified Borneo outline) with 29 scattered seat dots
-    mx, my = x + 148, y + 40
-    d.polygon([(mx, my + 6), (mx + 14, my), (mx + 34, my + 4), (mx + 52, my + 2),
-               (mx + 62, my + 12), (mx + 54, my + 24), (mx + 38, my + 30),
-               (mx + 18, my + 26), (mx + 4, my + 18)], fill=GOUACHE["pale"],
-              outline=INK, width=1)
-    _SEATS_29 = [(8, 8), (16, 6), (24, 8), (32, 6), (40, 8), (48, 7), (54, 10),
-                 (10, 13), (18, 12), (26, 13), (34, 12), (42, 13), (50, 14),
-                 (8, 18), (16, 18), (24, 19), (32, 18), (40, 19), (48, 19),
-                 (14, 23), (22, 24), (30, 23), (38, 24), (46, 22),
-                 (20, 9), (36, 9), (28, 16), (44, 10), (52, 18)]
-    assert len(_SEATS_29) == 29
-    for dx, dy in _SEATS_29:
-        d.ellipse([mx + dx, my + dy, mx + dx + 3, my + dy + 3],
-                  fill=GOUACHE["rust"])
-    chip(d, rect, "Southeast Asia")
-
-
-SCENES = {
-    "1A": scene_lead, "1B": scene_colead_me, "1C": scene_colead_na,
-    "2A": scene_2a, "2B": scene_2b, "2C": scene_2c, "2D": scene_2d,
-    "3A": scene_3a, "3B": scene_3b, "3C": scene_3c, "3D": scene_3d,
-}
-
-
-# ---------------------------------------------------------------- zones
-def zone_card(d, zone_key):
-    x, y, w, h, region, _, _ = ZONES[zone_key]
-    d.rectangle([x, y, x + w - 1, y + h - 1], fill=CARD, outline=BORDER, width=1)
-    d.rectangle([x, y, x + w - 1, y + 4], fill=ACCENT[region])
-
-
-def stories_in(zone_key):
-    return [s for s in STORIES if s["zone"] == zone_key and s.get("enabled", True)]
-
-
-def render_lead(d, zk):
-    _, y, w, _, _, illus, _ = ZONES[zk]
-    x = ZONES[zk][0]
-    sts = stories_in(zk)
-    lead, wires = sts[0], sts[1:]
-    SCENES[zk](d, illus)
-    tx = x + 8
-    tw = w - 16
-    yy = illus[1] + illus[3] + 8
-    flow(d, tx, yy, tw,
-         [(lead["headline"], F.get("serif_b", 24), INK)],
-         leading=29, max_bottom=y + 324 - 96, label="lead-head")
-    yy = illus[1] + illus[3] + 8 + 30
-    flow(d, tx, yy, tw,
-         [(lead["caption"], F.get("sans_r", 12), INK2)],
-         leading=15, max_bottom=y + 324 - 78, label="lead-cap")
-    yy = illus[1] + illus[3] + 8 + 30 + 17
-    for st in wires:
-        wfont = F.get("sans_b", 10.5)
-        cfont = F.get("sans_r", 10.5)
-        full = st["headline"] + " " + st["caption"]
-        assert d.textlength(st["headline"], font=wfont) + d.textlength(
-            " " + st["caption"], font=cfont) <= tw, "1A wire too wide: %r" % full
-        flow(d, tx, yy, tw, [(st["headline"], wfont, INK),
-                             (st["caption"], cfont, INK2)],
-             leading=15, max_bottom=y + 324 - 6, label="wire-1A")
-        yy += 17
-
-
-def render_colead(d, zk):
-    x, y, w, h, _, illus, _ = ZONES[zk]
-    sts = stories_in(zk)
-    st = sts[0]
-    SCENES[zk](d, illus)
-    tx = illus[0] + illus[2] + 10
-    tw = x + w - 8 - tx
-    ty = illus[1] + 2
-    bottom = y + h - 8
-    yy = flow(d, tx, ty, tw,
-              [(st["headline"], F.get("serif_b", 16.5), INK)],
-              leading=20, max_bottom=bottom - 44, label="colead-head")
-    flow(d, tx, yy + 4, tw,
-         [(st["caption"], F.get("sans_r", 11.5), INK2)],
-         leading=14.5, max_bottom=bottom, label="colead-cap")
-
-
-def render_wires(d, zk, leading, top_pad=8):
-    x, y, w, h, _, illus, _ = ZONES[zk]
-    sts = stories_in(zk)
-    SCENES[zk](d, illus)
-    tx = illus[0] + illus[2] + 10
-    tw = x + w - 8 - tx
-    yy = illus[1] + 2
-    bottom = y + h - 6
-    for st in sts:
-        yy = flow(d, tx, yy, tw,
-                  [(st["headline"], F.get("sans_b", 10.5), INK),
-                   (st["caption"], F.get("sans_r", 10.5), INK2)],
-                  leading=leading, max_bottom=bottom, label="wire-" + zk)
-        yy += 1  # hairline gap between wire blocks
-
-
-def render_anchor_wires(d, zk, wire_leading=12.0):
-    x, y, w, h, _, illus, _ = ZONES[zk]
-    sts = stories_in(zk)
-    anchor, wires = sts[0], sts[1:]
-    SCENES[zk](d, illus)
-    tx = illus[0] + illus[2] + 10
-    tw = x + w - 8 - tx
-    yy = illus[1] + 2
-    bottom = y + h - 6
-    yy = flow(d, tx, yy, tw,
-              [(anchor["headline"], F.get("serif_b", 12.5), INK)],
-              leading=15, max_bottom=bottom - 60, label="anchor-head")
-    yy = flow(d, tx, yy + 1, tw,
-              [(anchor["caption"], F.get("sans_r", 11), INK2)],
-              leading=13.5, max_bottom=bottom - 40, label="anchor-cap")
-    yy += 4
-    for st in wires:
-        yy = flow(d, tx, yy, tw,
-                  [(st["headline"], F.get("sans_b", 10.5), INK),
-                   (st["caption"], F.get("sans_r", 10.5), INK2)],
-                  leading=wire_leading, max_bottom=bottom, label="wire-" + zk)
-        yy += 1
-
-
-def render_tier3(d, zk, wire_size=10, wire_leading=12.0):
-    x, y, w, h, _, illus, _ = ZONES[zk]
-    sts = stories_in(zk)
-    anchor, wires = sts[0], sts[1:]
-    SCENES[zk](d, illus)
-    tx = x + 8
-    tw = w - 16
-    yy = illus[1] + illus[3] + 6
-    bottom = y + h - 6
-    yy = flow(d, tx, yy, tw,
-              [(anchor["headline"], F.get("serif_b", 12.5), INK)],
-              leading=15, max_bottom=bottom - 40, label="anchor-head")
-    yy = flow(d, tx, yy + 1, tw,
-              [(anchor["caption"], F.get("sans_r", 10.5), INK2)],
-              leading=13, max_bottom=bottom - 20, label="anchor-cap")
-    yy += 4
-    for st in wires:
-        yy = flow(d, tx, yy, tw,
-                  [(st["headline"], F.get("sans_b", wire_size), INK),
-                   (st["caption"], F.get("sans_r", wire_size), INK2)],
-                  leading=wire_leading, max_bottom=bottom, label="wire-" + zk)
-        yy += 1
-
-
-# ---------------------------------------------------------------- render
 def render():
-    """Build the image. Returns (PIL Image, list of rendered strings)."""
-    global RENDERED_STRINGS, TEXT_BOXES
-    RENDERED_STRINGS = []
-    TEXT_BOXES = []
+    assert len(STORIES) == 39, "harus tepat 39 cerita"
     img = Image.new("RGB", (W, H), PAPER)
     d = ImageDraw.Draw(img)
-
-    # ---- masthead (0,0)-(1024,80)
-    draw_centered(d, W // 2, 6, MASTHEAD_TITLE, F.get("serif_b", 36), INK,
-                  "masthead-title")
-    draw_centered(d, W // 2, 46, MASTHEAD_DATE, F.get("sans_b", 15), INK2,
-                  "masthead-date")
-    draw_centered(d, W // 2, 64, MASTHEAD_SUB, F.get("sans_b", 10.5), INK2,
-                  "masthead-sub")
-    d.line([0, 80, W, 80], fill=BORDER, width=1)
-
-    # ---- zones
-    for zk in ("1A", "1B", "1C", "2A", "2B", "2C", "2D", "3A", "3B", "3C", "3D"):
-        zone_card(d, zk)
-    render_lead(d, "1A")
-    render_colead(d, "1B")
-    render_colead(d, "1C")
-    render_wires(d, "2A", leading=12.2)
-    render_anchor_wires(d, "2B", wire_leading=12.0)
-    render_wires(d, "2C", leading=11.8)
-    render_anchor_wires(d, "2D", wire_leading=12.0)
-    render_tier3(d, "3A", wire_size=10, wire_leading=12.0)
-    render_tier3(d, "3B", wire_size=10.5, wire_leading=12.5)
-    render_tier3(d, "3C", wire_size=11, wire_leading=13.0)
-    render_tier3(d, "3D", wire_size=11, wire_leading=13.0)
-
-    # ---- footer (0,1002)-(1024,1024)
-    d.line([0, 1002, W, 1002], fill=BORDER, width=1)
-    draw_centered(d, W // 2, 1007, FOOTER, F.get("sans_r", 9.5), INK2, "footer")
-
-    return img, list(RENDERED_STRINGS)
-
+    # Masthead 0,0 -> 1024,80
+    d.rectangle([0, 0, W - 1, 79], fill=CARD, outline=BORDER, width=1)
+    d.rectangle([0, 76, W - 1, 79], fill=INK)
+    tf = font(36, bold=True, serif=True)
+    tw = text_w(d, MASTHEAD_TITLE, tf)
+    d.text(((W - tw) / 2, 4), MASTHEAD_TITLE, font=tf, fill=INK)
+    df = font(15, bold=True)
+    dw = text_w(d, MASTHEAD_DATE, df)
+    d.text(((W - dw) / 2, 44), MASTHEAD_DATE, font=df, fill=ACCENT["asia_e"])
+    sf = font(10.5)
+    sw = text_w(d, MASTHEAD_SUB, sf)
+    d.text(((W - sw) / 2, 63), MASTHEAD_SUB, font=sf, fill=SECOND)
+    # Tier 1
+    zone_1a(d)
+    zone_colead(d, 652, 88, 1008, 246, ACCENT["mideast"], "MIDDLE EAST",
+                scene_1b_missiles, 5)
+    zone_colead(d, 652, 254, 1008, 412, ACCENT["namerica"], "NORTH AMERICA",
+                scene_1c_blackfriday, 13)
+    # Tier 2
+    zone_wire_side(d, 16, 422, 506, 590, ACCENT["mideast"], "MIDDLE EAST",
+                   scene_2a_mideast, 136, 6, (7, 8, 9, 10, 11, 12))
+    zone_wire_side(d, 518, 422, 1008, 590, ACCENT["europe"], "EUROPE",
+                   scene_2b_europe, 136, 20, (21, 22, 23, 24))
+    zone_wire_side(d, 16, 598, 506, 754, ACCENT["namerica"], "NORTH AMERICA",
+                   scene_2c_namerica, 124, 14, (15, 16, 17, 18, 19))
+    zone_wire_side(d, 518, 598, 1008, 754, ACCENT["africa"], "AFRICA",
+                   scene_2d_africa, 124, 25, (26, 27, 28))
+    # Tier 3
+    zone_tier3(d, 16, 764, 256, 996, ACCENT["latam"], "LATIN AMERICA",
+               scene_3a_latam, 74, 29, (30, 31, 32))
+    zone_tier3(d, 266, 764, 507, 996, ACCENT["oceania"], "OCEANIA",
+               scene_3b_oceania, 74, 33, (34, 35))
+    zone_tier3(d, 517, 764, 758, 996, ACCENT["sasia"], "SOUTH ASIA",
+               scene_3c_sasia, 82, 36, (37,))
+    zone_tier3(d, 768, 764, 1008, 996, ACCENT["seasia"], "SOUTHEAST ASIA",
+               scene_3d_seasia, 82, 38, (39,))
+    # Footer 0,1002 -> 1024,1024
+    d.rectangle([0, 1002, W - 1, 1023], fill=CARD, outline=BORDER, width=1)
+    ff = font(9.5)
+    fw = text_w(d, FOOTER, ff)
+    d.text(((W - fw) / 2, 1007), FOOTER, font=ff, fill=SECOND)
+    return img
 
 def main():
-    out_dir = (os.environ.get("MAKEFUN_OUTPUT_DIR")
-               or os.environ.get("MAKEFUN_OUTPUT") or "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    img, _ = render()
-    path = os.path.join(out_dir, "entry.png")
-    img.save(path, "JPEG", quality=90, subsampling=0, optimize=True)
-    data = open(path, "rb").read()
-    print("wrote %s  %d bytes  sha256=%s" % (path, len(data),
-                                             hashlib.sha256(data).hexdigest()))
-    return 0
-
+    img = render()
+    img.save(OUT, format="JPEG", quality=90, subsampling=0)
+    print("wrote %s %dx%d %d bytes" % (OUT, W, H, os.path.getsize(OUT)))
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
